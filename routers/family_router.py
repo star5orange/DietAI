@@ -245,9 +245,71 @@ async def get_member_health_detail(
         ).first()
 
         if not is_family:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="只能查看家人的健康详情"
+            # V6 代管成员（FamilyMember，无账号）：按 member_id 归属聚合返回健康详情。
+            # 该接口原只支持注册账号家人（UserRelationship），V6 引入代管成员后需兼容。
+            from shared.services.family_member_service import get_member_in_family
+            member_row, _reason = get_member_in_family(db, current_user.id, member_id)
+            if member_row is None:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="只能查看家人的健康详情"
+                )
+        else:
+            member_row = None
+
+        if member_row is not None:
+            from shared.services import member_summary_service as mss
+
+            end_date_m = date.today()
+            start_date_m = end_date_m - timedelta(days=days - 1)
+            targets = mss._load_targets(db, current_user.id)
+
+            food_rows = mss._food_aggregate(db, current_user.id, start_date_m, end_date_m, by_day=True)
+            water_rows = mss._water_aggregate(db, current_user.id, start_date_m, end_date_m, by_day=True)
+
+            cal_by_day = {
+                r[1]: {"calories": float(r[2] or 0), "protein": float(r[3] or 0)}
+                for r in food_rows if r[0] == member_id
+            }
+            water_by_day = {r[1]: int(r[2] or 0) for r in water_rows if r[0] == member_id}
+
+            daily_data_m = []
+            for i in range(days):
+                d = start_date_m + timedelta(days=i)
+                fc = cal_by_day.get(d, {})
+                daily_data_m.append({
+                    "date": d.isoformat(),
+                    "calories": fc.get("calories"),
+                    "protein": fc.get("protein"),
+                    "fat": None,
+                    "carbs": None,
+                    "burned": None,
+                    "water": water_by_day.get(d, 0),
+                })
+
+            total_cal = sum(v["calories"] for v in cal_by_day.values())
+            total_water = sum(water_by_day.values())
+            return BaseResponse(
+                success=True,
+                message="获取家人健康详情成功",
+                data={
+                    "member_kind": "managed",
+                    "member_id": member_row.id,
+                    "display_name": member_row.display_name,
+                    "daily_data": daily_data_m,
+                    "targets": targets,
+                    "summary": {
+                        "total_calories": round(total_cal, 1),
+                        "total_water_ml": total_water,
+                        "target_calories": targets["target_calories"],
+                        "water_goal_ml": targets["water_goal_ml"],
+                    },
+                    "weight_data": [],
+                    "exercise_data": [],
+                    "goal": None,
+                    "pet": {"virtual_pet_mood": None, "virtual_pet_name": None, "real_pets": None},
+                    "hidden_fields": [],
+                }
             )
 
         # 查询最近N天的数据

@@ -27,6 +27,23 @@ class ConfirmPairingRequest(BaseModel):
     name: Optional[str] = Field(None, max_length=32, description="用户自定义设备名")
 
 
+class DeviceUnbindRequest(BaseModel):
+    """V6 3.3：按 id 解绑；device_id 缺省时解绑第一台（兼容旧 App）"""
+    device_id: Optional[int] = Field(None, ge=1, description="目标设备 id")
+
+
+class DeviceRenameRequest(BaseModel):
+    """V6 3.3：设备改名"""
+    device_id: int = Field(..., ge=1, description="目标设备 id")
+    name: str = Field(..., min_length=1, max_length=32, description="设备名")
+
+
+class DeviceSetMemberRequest(BaseModel):
+    """V6 3.3：App 远程切换机器人当前成员（时钟锁定成员不可切，契约 C4）"""
+    device_id: int = Field(..., ge=1, description="目标设备 id")
+    member_id: int = Field(..., ge=1, description="目标成员 id")
+
+
 # --- 响应 ---
 
 class PairingCodeResponse(BaseModel):

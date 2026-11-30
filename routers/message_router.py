@@ -657,19 +657,29 @@ async def share_food_record(
                 detail="食物记录不存在"
             )
 
-        # 构建食物卡片内容
-        food_card_content = f"{food_record.food_name} {food_record.calories}卡"
+        # 构建食物卡片内容（营养在 nutrition_details 表，需关联查询）
+        from shared.models.food_models import NutritionDetail
+        nd = db.query(NutritionDetail).filter(
+            NutritionDetail.food_record_id == food_record.id
+        ).first()
+
+        def _num(v):
+            return float(v) if v is not None else 0
+
+        food_card_content = (
+            f"{food_record.food_name} {_num(nd.calories) if nd else 0}卡"
+        )
 
         # 构建额外数据
         extra_data = {
             "food_record_id": food_record.id,
             "food_name": food_record.food_name,
-            "calories": float(food_record.calories) if food_record.calories else 0,
-            "protein": float(food_record.protein) if food_record.protein else 0,
-            "fat": float(food_record.fat) if food_record.fat else 0,
-            "carbohydrates": float(food_record.carbohydrates) if food_record.carbohydrates else 0,
+            "calories": _num(nd.calories) if nd else 0,
+            "protein": _num(nd.protein) if nd else 0,
+            "fat": _num(nd.fat) if nd else 0,
+            "carbohydrates": _num(nd.carbohydrates) if nd else 0,
             "image_url": food_record.image_url,
-            "recorded_at": food_record.recorded_at.isoformat() if food_record.recorded_at else None
+            "recorded_at": food_record.record_time.isoformat() if food_record.record_time else None
         }
 
         # 创建食物卡片消息

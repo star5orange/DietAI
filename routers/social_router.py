@@ -1180,19 +1180,36 @@ async def join_family_by_invite(
             )
 
         # 检查是否已有好友关系
-        friend_relation = db.query(UserRelationship).filter(
-            or_(
-                and_(
-                    UserRelationship.user_id == current_user.id,
-                    UserRelationship.related_user_id == invite_user.id
-                ),
-                and_(
-                    UserRelationship.user_id == invite_user.id,
-                    UserRelationship.related_user_id == current_user.id
-                )
-            ),
-            UserRelationship.status == "accepted"
+        # 同向 (invite→current) 已存在任意关系行（好友/家人、pending/accepted）：
+        # 唯一索引 (user_id, related_user_id) 不分类型与状态，插入新家人行必然冲突，
+        # 直接将该行升级为家人关系（幂等）
+        same_dir = db.query(UserRelationship).filter(
+            UserRelationship.user_id == invite_user.id,
+            UserRelationship.related_user_id == current_user.id,
         ).first()
+        if same_dir:
+            same_dir.relationship_type = "family"
+            same_dir.status = "accepted"
+            db.commit()
+            return BaseResponse(
+                success=True,
+                message=f"已成功加入 {invite_user.username} 的家庭",
+                data={
+                    "family_member_id": invite_user.id,
+                    "family_member_username": invite_user.username
+                }
+            )
+
+        # 反向 (current→invite) 残留关系（如待处理好友申请）：先删除。
+        # 家人关系插入方向为 (invite→current)，与反向行不冲突，但删除需在插入前 flush，
+        # 避免 SQLAlchemy 同表 flush 先 insert 后 delete 的排序问题。
+        other_dir = db.query(UserRelationship).filter(
+            UserRelationship.user_id == current_user.id,
+            UserRelationship.related_user_id == invite_user.id,
+        ).first()
+        if other_dir:
+            db.delete(other_dir)
+            db.flush()
 
         # 创建家人关系（单向记录）
         # 与好友/家人申请流程一致：仅创建一条记录，双方通过 or_(user_id, related_user_id) 查询可见
@@ -1204,10 +1221,6 @@ async def join_family_by_invite(
             status="accepted"
         )
         db.add(relation1)
-
-        # 如果之前是好友，删除好友记录
-        if friend_relation:
-            db.delete(friend_relation)
 
         db.commit()
 

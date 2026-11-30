@@ -100,6 +100,24 @@ def get_member_in_family(
     return member, None
 
 
+def validate_member_read_param(
+    db: Session, home_user_id: int, member_id: Optional[int]
+) -> None:
+    """读路径 member_id 参数校验（1.6 读路径补齐，Phase 3.2 切换器依赖）。
+
+    语义：None = 不过滤（现状，旧 App 零影响）；0 = 本人（member_id 为空记录）；
+    >0 = 目标成员。member_id>0 时校验归属：
+    串号/停用 → ValueError（调用方转 400，文案与写路径一致）。
+    """
+    if not member_id or member_id <= 0:
+        return
+    member, reason = get_member_in_family(db, home_user_id, member_id)
+    if member is None:
+        if reason == "inactive":
+            raise ValueError("目标成员已停用，不可作为归属对象")
+        raise ValueError("成员不存在或不属于本家庭")
+
+
 # ============================================================
 # 成员 CRUD 业务规则
 # ============================================================

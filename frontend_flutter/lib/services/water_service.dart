@@ -10,9 +10,11 @@ class WaterService {
   final UserService _userService = UserService(ApiService());
 
   /// 获取指定日期范围的饮水记录
+  /// V6 T13：intMemberIdFilter — 0=本人、>0=指定成员、null=不过滤（全家）
   Future<ApiResponse<List<WaterIntakeRecord>>> getWaterRecords({
     String? startDate,
     String? endDate,
+    int? intMemberIdFilter,
   }) async {
     try {
       final queryParams = <String, dynamic>{
@@ -20,6 +22,9 @@ class WaterService {
       };
       if (startDate != null) queryParams['start_date'] = startDate;
       if (endDate != null) queryParams['end_date'] = endDate;
+      if (intMemberIdFilter != null) {
+        queryParams['member_id'] = intMemberIdFilter;
+      }
 
       final response = await _apiService.get(
         '/water/records',
@@ -36,6 +41,8 @@ class WaterService {
                   recordedAt: e['record_time'] as String? ?? '',
                   createdAt: e['created_at'] as String? ?? '',
                   recordedByName: e['recorded_by_name'] as String?,
+                  memberId: (e['member_id'] as num?)?.toInt(),
+                  attributedBy: e['attributed_by'] as String?,
                 ))
             .toList();
         return ApiResponse<List<WaterIntakeRecord>>.success(
@@ -59,6 +66,7 @@ class WaterService {
     String? notes,
     String? drinkType,
     DateTime? recordedAt,
+    int? memberId,
   }) async {
     try {
       final recordTime = recordedAt ?? DateTime.now();
@@ -67,6 +75,8 @@ class WaterService {
         'record_time': recordTime.toIso8601String(),
         'drink_type': drinkType ?? notes ?? '水',
       };
+      // V6 T13：成员 scope 记录时携带归属
+      if (memberId != null) data['member_id'] = memberId;
 
       debugPrint('[WaterService] POST /water/records data=$data');
       final response = await _apiService.post('/water/records', data: data);
@@ -115,9 +125,17 @@ class WaterService {
   }
 
   /// 获取每日饮水汇总
-  Future<ApiResponse<DailyWaterSummary>> getDailySummary(String dateStr) async {
+  /// V6 T13：intMemberIdFilter — 0=本人、>0=指定成员、null=不过滤（全家）
+  Future<ApiResponse<DailyWaterSummary>> getDailySummary(
+      String dateStr,
+      {int? intMemberIdFilter}) async {
     try {
-      final response = await _apiService.get('/water/daily-summary/$dateStr');
+      final response = await _apiService.get(
+        '/water/daily-summary/$dateStr',
+        queryParameters: {
+          if (intMemberIdFilter != null) 'member_id': intMemberIdFilter,
+        },
+      );
 
       if (response.success && response.data != null) {
         final d = response.data as Map<String, dynamic>;

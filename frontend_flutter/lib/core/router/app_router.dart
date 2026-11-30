@@ -61,6 +61,7 @@ import '../../features/family/presentation/pages/family_dashboard_page.dart';
 import '../../features/family/presentation/pages/weekly_report_page.dart';
 import '../../features/family/presentation/pages/diet_recommendation_page.dart';
 import '../../features/family/presentation/pages/proxy_record_page.dart';
+import '../../features/family/presentation/pages/member_management_page.dart';
 import '../../features/exam/presentation/pages/exam_reports_page.dart';
 import '../../features/exam/presentation/pages/exam_detail_page.dart';
 import '../../features/exam/presentation/pages/exam_upload_page.dart';
@@ -548,6 +549,13 @@ final routerProvider = Provider<GoRouter>((ref) {
             path: '/social/invite-code',
             name: 'invite_code',
             builder: (context, state) => const InviteCodePage(),
+          ),
+
+          // V6: 成员管理（T12 列表/新建/编辑/停用）
+          GoRoute(
+            path: '/family/members',
+            name: 'family_members',
+            builder: (context, state) => const MemberManagementPage(),
           ),
 
           // M4: 体检报告列表

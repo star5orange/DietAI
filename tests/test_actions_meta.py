@@ -27,7 +27,7 @@ from agent.diet_deep_agent.actions.definitions.undo import UNDOABLE_ACTIONS
 from agent.diet_deep_agent.actions.registry import ActionRegistry
 from agent.diet_deep_agent.actions.spec import ActionKind, CardType
 
-EXPECTED_TOTAL = 21
+EXPECTED_TOTAL = 24  # V6 2.3：+query_member_today/query_family_overview/query_member_week
 
 # 表驱动期望值：name → (card_type, requires_confirmation, undoable)
 WRITE_EXPECT = {
@@ -58,6 +58,10 @@ QUERY_EXPECT = {
     "generate_weekly_report": CardType.WEEKLY_REPORT,
     "query_pet": CardType.TREND,
     "open_page": CardType.ACTION_CONFIRM,
+    # V6 2.3 T18 跨成员对话查询
+    "query_member_today": CardType.DAILY_SUMMARY,
+    "query_family_overview": CardType.FAMILY_STATUS,
+    "query_member_week": CardType.TEXT,
 }
 # sessions 非 ("human",) 默认值的动作（D18：宠物域能力集）
 SESSION_OVERRIDES = {

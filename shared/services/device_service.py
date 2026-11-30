@@ -93,19 +93,8 @@ def confirm_pairing(
     if not device:
         raise ValueError("配对码无效或已过期")
 
-    # 单设备绑定：如果用户已有绑定设备，解绑旧设备
-    old_device = db.query(Device).filter(
-        Device.user_id == user_id,
-        Device.is_bound == True,
-    ).first()
-    if old_device:
-        old_device.is_bound = False
-        old_device.user_id = None
-        old_device.device_token = None
-        old_device.current_member_id = None
-        old_device.locked_member_id = None
-        old_device.home_user_id = None
-        logger.info(f"[Device] 旧设备解绑: device_id={old_device.id}")
+    # V6 契约 3.3 / C6：一个家庭可同时绑定多台设备（机器人 + 时钟），
+    # 绑定新设备不得解绑已有设备（旧"单设备绑定"逻辑已废弃）
 
     # 生成 device_token (长期 JWT, type=device)
     device_token = _create_device_token(device.id, user_id)
@@ -169,12 +158,39 @@ def get_device_status(db: Session, user_id: int) -> Optional[Device]:
     ).first()
 
 
-def unbind_device(db: Session, user_id: int) -> bool:
-    """解绑设备"""
+def ensure_family_device(db: Session, user_id: int, device_id: int) -> Device:
+    """读路径 device_id 校验（T25 设备详情溯源）。
+
+    设备必须属于该家庭且已绑定；否则 ValueError（调用方转 400）。
+    """
     device = db.query(Device).filter(
-        Device.user_id == user_id,
-        Device.is_bound == True,
+        Device.id == device_id,
+        ((Device.home_user_id == user_id) | (Device.user_id == user_id)),
+        Device.is_bound == True,  # noqa: E712
     ).first()
+    if device is None:
+        raise ValueError("设备不存在或不属于本家庭")
+    return device
+
+
+def unbind_device(db: Session, user_id: int, device_id: Optional[int] = None) -> bool:
+    """解绑设备。
+
+    device_id（V6 3.3）：指定解绑一台（校验属于该家庭）；None 时解绑第一台
+    （兼容旧 App 行为：一家多机前解绑只作用于唯一设备）。
+    """
+    query = db.query(Device).filter(
+        Device.is_bound == True,
+    )
+    # home_user_id 与 user_id 语义等价（1.5a 已回填），用 home_user_id 兼容未回填存量
+    query = query.filter(
+        (Device.home_user_id == user_id) | (Device.user_id == user_id)
+    )
+    if device_id is not None:
+        query = query.filter(Device.id == device_id)
+    else:
+        query = query.order_by(Device.id.asc())
+    device = query.first()
 
     if not device:
         return False

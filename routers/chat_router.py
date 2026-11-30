@@ -394,7 +394,7 @@ async def send_chat_message(
     db: Session = Depends(get_db)
 ):
     """发送聊天消息并获取AI回复"""
-    session_id, message, session_type = await _resolve_chat_params(
+    session_id, message, session_type, _ = await _resolve_chat_params(
         request, session_id, message, session_type
     )
     

@@ -21,6 +21,8 @@ class VoiceRecordPage extends StatefulWidget {
   final String? costSource;
   // 代记录：目标家人用户ID（为空表示记录给自己）
   final int? proxyTargetUserId;
+  // V6：归属家庭成员 id（null=本人）
+  final int? recordMemberId;
 
   const VoiceRecordPage({
     super.key,
@@ -31,6 +33,7 @@ class VoiceRecordPage extends StatefulWidget {
     this.costAmount,
     this.costSource,
     this.proxyTargetUserId,
+    this.recordMemberId,
   });
 
   @override
@@ -336,6 +339,7 @@ class _VoiceRecordPageState extends State<VoiceRecordPage>
         cost: widget.costAmount,
         sourceTag: widget.costSource,
         targetUserId: widget.proxyTargetUserId,
+        memberId: widget.recordMemberId,
       );
 
       final result = await _foodService.createFoodRecord(record);
@@ -384,6 +388,7 @@ class _VoiceRecordPageState extends State<VoiceRecordPage>
         cost: widget.costAmount,
         sourceTag: widget.costSource,
         targetUserId: widget.proxyTargetUserId,
+        memberId: widget.recordMemberId,
       );
 
       final stream = _foodService.createFoodRecordStream(record);

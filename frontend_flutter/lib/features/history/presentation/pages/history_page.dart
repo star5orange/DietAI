@@ -17,6 +17,9 @@ import '../../../camera/presentation/pages/camera_page.dart';
 import '../../../home/presentation/pages/text_describe_page.dart';
 import '../../../saved_meals/presentation/pages/saved_meals_page.dart';
 import '../../../../shared/domain/models/saved_meal_model.dart';
+import '../../../family/providers/family_members_provider.dart';
+import '../../../../services/family_member_service.dart';
+import '../../../family/presentation/widgets/member_scope_switcher.dart';
 
 class HistoryPage extends ConsumerStatefulWidget {
   /// 卡片跳转携带的上下文日期（PRD 4.8）：直接定位到该日期，而不是停在列表顶部
@@ -70,6 +73,9 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      ref.read(familyMembersProvider.notifier).ensureLoaded();
+    });
     _loadRecords();
     _fetchCategories();
     _fetchTags();
@@ -167,10 +173,17 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
           '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
       // 先清除缓存，确保与首页数据同步
       await _foodService.invalidateRecordsCache(dateString);
+      // V6 T13：按归属范围过滤（切换器变化时走 _onMemberScopeChanged 重拉）
+      final memberFilter =
+          ref.read(familyMembersProvider).scope.queryMemberId;
       // 与记录列表并发拉取当日汇总（口径同首页：只统计已分析记录）
-      final summaryFuture = _foodService.getDailyNutritionSummary(dateString);
+      final summaryFuture = _foodService.getDailyNutritionSummary(dateString,
+          intMemberIdFilter: memberFilter);
       print('📋 历史页面加载记录: date=$dateString');
-      final result = await _foodService.getFoodRecordsByDay(dateString);
+      final result = await _foodService.getFoodRecordsByDay(
+        dateString,
+        memberIdFilter: memberFilter,
+      );
 
       print(
           '📋 加载结果: success=${result.success}, message=${result.message}, dataNull=${result.data == null}');
@@ -202,8 +215,22 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
     }
   }
 
+  /// V6 T13：归属范围切换 → 只重拉数据，不换页面结构（§7.3）
+  Future<void> _onMemberScopeChanged() async {
+    final dateString =
+        '${_selectedDate.year}-${_selectedDate.month.toString().padLeft(2, '0')}-${_selectedDate.day.toString().padLeft(2, '0')}';
+    await _foodService.invalidateRecordsCache(dateString);
+    if (mounted) await _loadRecords();
+  }
+
   @override
   Widget build(BuildContext context) {
+    // V6 T13：切换器变化（含跨页共享的 scope）→ 重拉记录
+    ref.listen<FamilyMembersState>(familyMembersProvider, (prev, next) {
+      if (prev != null && prev.scope != next.scope) {
+        _onMemberScopeChanged();
+      }
+    });
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: _showSearch
@@ -260,9 +287,14 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                 ),
               ],
             ),
-      body: Padding(
-        padding: const EdgeInsets.all(16.0),
-        child: Column(
+      body: Column(
+        children: [
+          // V6 T13：记录归属范围切换器（无成员账号自动隐藏）
+          const MemberScopeSwitcher(),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // 日期选择器
@@ -341,7 +373,10 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                     ),
             ),
           ],
-        ),
+            ),
+          ),
+          ),
+        ],
       ),
       floatingActionButton: FloatingActionButton(
         onPressed: () => _showFoodRecordModal(_getMealNameForNow()),
@@ -382,6 +417,7 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
           selectedDate: _selectedDate,
           collapsible: true,
           initiallyCollapsed: true,
+          resolveRecordMember: _resolveWaterRecordMember,
         ),
         const SizedBox(height: 16),
       ],
@@ -833,6 +869,261 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
     );
   }
 
+  /// V6 T20：归属标注文案
+  /// - 成员记录 → "奶奶"；代记（manual/app 操作）→ "由 XX 代记"
+  /// - 本人记录 → null（不显示，A8 界面与现状一致）
+  String? _buildAttributionLabel(FoodRecord? record) {
+    if (record == null) return null;
+    final membersState = ref.read(familyMembersProvider);
+    final memberName =
+        record.memberId != null ? membersState.byId(record.memberId!)?.displayName : null;
+    if (memberName != null) {
+      final recordedBy = record.recordedBy;
+      if (recordedBy != null && recordedBy.isNotEmpty) {
+        return '$memberName（由 $recordedBy 代记）';
+      }
+      return memberName;
+    }
+    // 成员名为空但带代记操作者（本人记录被代记的场景）
+    final recordedBy = record.recordedBy;
+    if (recordedBy != null && recordedBy.isNotEmpty) {
+      return '由 $recordedBy 代记';
+    }
+    return null;
+  }
+
+  /// V6 T13：饮水记录归属解析（WaterIntakeWidget 记录前回调）
+  /// 返回 0=本人；>0=成员 id；null=取消本次记录
+  Future<int?> _resolveWaterRecordMember() async {
+    final membersState = ref.read(familyMembersProvider);
+    if (membersState.hasNoMembers) return 0;
+    if (membersState.scope.kind == MemberScopeKind.member) {
+      final id = membersState.scope.memberId;
+      if (id != null) {
+        ref.read(familyMembersProvider.notifier).setLastRecordMember(id);
+      }
+      return id;
+    }
+    if (membersState.scope.isFamily) {
+      // 全家只读，不能作为记录对象 → 强制选人（默认上次那位）
+      final active = membersState.activeMembers;
+      int? picked = membersState.lastRecordMemberId;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setDialogState) => AlertDialog(
+            title: const Text('记给谁？'),
+            contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+            content: SizedBox(
+              width: double.maxFinite,
+              child: ListView(
+                shrinkWrap: true,
+                children: [
+                  ListTile(
+                    leading: const Icon(Icons.person_outline),
+                    title: const Text('记给我自己'),
+                    selected: picked == 0,
+                    onTap: () => setDialogState(() => picked = 0),
+                  ),
+                  ...active.map((m) => ListTile(
+                        leading: const Icon(Icons.person),
+                        title: Text(m.displayName),
+                        selected: picked == m.id,
+                        onTap: () => setDialogState(() => picked = m.id),
+                      )),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                onPressed:
+                    picked == null ? null : () => Navigator.pop(ctx, true),
+                child: const Text('确定'),
+              ),
+            ],
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return null;
+      final pickedId = picked;
+      if (pickedId != null && pickedId > 0) {
+        ref.read(familyMembersProvider.notifier).setLastRecordMember(pickedId);
+      }
+      return pickedId;
+    }
+    return 0;
+  }
+
+  /// V6 A6：详情弹窗"归属成员"行（可点"修改"进入成员选择，≤2 步完成纠错）
+  Widget _buildAttributionEditRow(
+      FoodRecord record, String? attrMemberName, VoidCallback onEdit) {
+    final current = attrMemberName ?? '本人';
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          SizedBox(
+            width: 80,
+            child: Text(
+              '归属成员',
+              style: AppTextStyles.bodyMedium.copyWith(
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ),
+          Expanded(
+            child: Text(
+              current,
+              style: AppTextStyles.bodyMedium.copyWith(
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ),
+          GestureDetector(
+            onTap: onEdit,
+            behavior: HitTestBehavior.opaque,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '修改',
+                  style: AppTextStyles.bodyMedium.copyWith(
+                    color: AppColors.primary,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(width: 2),
+                const Icon(
+                  LucideIcons.chevronRight,
+                  size: 14,
+                  color: AppColors.primary,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// V6 A6（第 2 步）：成员选择 → 调 C7 attribution/change（attributed_by=manual）
+  Future<void> _showAttributionPicker(
+    FoodRecord record, {
+    String? currentName,
+    required void Function(String? name, int? memberId) onDone,
+  }) async {
+    final membersState = ref.read(familyMembersProvider);
+    final members = membersState.activeMembers;
+
+    final picked = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => SafeArea(
+        child: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(20),
+              topRight: Radius.circular(20),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(top: 12, bottom: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.divider,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.symmetric(
+                    horizontal: 20, vertical: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    '选择归属成员',
+                    style: AppTextStyles.h6
+                        .copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+              // 本人选项（member_id 空）+ 成员列表：V6 成员较多时防底部溢出
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ListTile(
+                        leading: const Icon(LucideIcons.user),
+                        title: const Text('本人'),
+                        trailing: currentName == null
+                            ? const Icon(Icons.check,
+                                color: AppColors.primary, size: 18)
+                            : null,
+                        onTap: () => Navigator.pop(
+                            sheetCtx, {'member_id': null, 'name': null}),
+                      ),
+                      ...members.map(
+                        (m) => ListTile(
+                          leading: const Icon(LucideIcons.users),
+                          title: Text(m.displayName),
+                          trailing: m.displayName == currentName
+                              ? const Icon(Icons.check,
+                                  color: AppColors.primary, size: 18)
+                              : null,
+                          onTap: () => Navigator.pop(sheetCtx,
+                              {'member_id': m.id, 'name': m.displayName}),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (picked == null || !mounted) return;
+    final newMemberId = picked['member_id'] as int?;
+    final newName = picked['name'] as String?;
+    if (newMemberId == record.memberId &&
+        (newMemberId != null) == (record.memberId != null)) {
+      return; // 未变化
+    }
+
+    final resp = await FamilyMemberService().changeRecordAttribution(
+      recordType: 'food',
+      recordId: record.id,
+      memberId: newMemberId,
+    );
+    if (!mounted) return;
+    if (resp.isSuccess) {
+      onDone(newName, newMemberId);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+            content: Text(
+                newMemberId == null ? '已改为本人' : '已改为 ${newName ?? '成员'}')),
+      );
+      // 重拉列表，卡片归属标注同步更新
+      await _loadRecords();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('修改失败: ${resp.message}')),
+      );
+    }
+  }
+
   Widget _buildMealSection(String title, Color color, List<Widget> foods) {
     return Container(
       decoration: BoxDecoration(
@@ -1021,6 +1312,19 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
+                  // V6 T20：归属标注（成员名 / 代记操作者）；本人记录不显示（A8 界面不变）
+                  if (_buildAttributionLabel(record) != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      _buildAttributionLabel(record)!,
+                      style: AppTextStyles.bodySmall.copyWith(
+                        color: AppColors.textTertiary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1139,6 +1443,11 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
     bool isSaved = false;
     int? savedMealId;
 
+    // V6 A6：归属展示/纠错的弹窗内本地状态（FoodRecord 字段 final 不可变）
+    String? attrMemberName = record.memberId != null
+        ? ref.read(familyMembersProvider).byId(record.memberId!)?.displayName
+        : null;
+
     final mealsResult = await savedMealService.getSavedMeals();
     if (mealsResult.success && mealsResult.data != null) {
       final matched = mealsResult.data!.where(
@@ -1242,6 +1551,20 @@ class _HistoryPageState extends ConsumerState<HistoryPage> {
                               _buildDetailRow(
                                   '消费来源', _sourceLabelName(record.sourceTag!)),
                           ],
+                          // V6 A6：详情改归属入口（点"修改"=第 1 步，选成员=第 2 步）
+                          _buildAttributionEditRow(
+                            record,
+                            attrMemberName,
+                            () => _showAttributionPicker(
+                              record,
+                              currentName: attrMemberName,
+                              onDone: (newName, newId) {
+                                setModalState(() {
+                                  attrMemberName = newName;
+                                });
+                              },
+                            ),
+                          ),
                         ]),
 
                         const SizedBox(height: 20),

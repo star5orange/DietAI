@@ -205,6 +205,10 @@ def create_fasting_plan(
     if active_plan:
         raise ValueError("已存在进行中的断食计划，请先停止当前计划")
 
+    # 需求 4.2.2：首次启用前强制阅读免责声明并确认
+    if not disclaimer_accepted:
+        raise ValueError("请先阅读并同意健康免责声明后再启用断食计划")
+
     # 健康评估
     warnings = []
     if health_assessment:

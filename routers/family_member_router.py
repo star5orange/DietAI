@@ -13,6 +13,7 @@ from shared.models.database import get_db
 from shared.models.schemas import BaseResponse
 from shared.models.schemas.family_member import (
     FamilyMemberCreate, FamilyMemberUpdate, AttributionChangeRequest,
+    MemberResolveRequest,
 )
 from shared.models.family_models import FamilyMember
 from shared.models.food_models import FoodRecord
@@ -207,6 +208,109 @@ async def update_family_member(
         db.rollback()
         logger.error(f"更新家庭成员失败: {e}\n{traceback.format_exc()}")
         raise HTTPException(status_code=500, detail="更新家庭成员失败")
+
+
+# ============================================================
+# C3：称呼解析（语音点名 → 成员；设备/App Agent 共用一套匹配）
+# ============================================================
+
+@router.post("/members/resolve", response_model=BaseResponse)
+async def resolve_member_calling(
+    body: MemberResolveRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """ASR 文本 → 成员解析（契约 C3）。
+
+    - 双模式鉴权：device_token 调用时家庭由令牌决定（与 C1 同路径）
+    - 未命中不猜：success=true + resolved=false（no_match/ambiguous/inactive），
+      硬件沿用当前成员，不阻断记录
+    - 超长文本（>200 字符）返回 resolved=false，不做 422（契约明文约定）
+    """
+    try:
+        from shared.services.name_resolution_service import (
+            resolve_member_by_text, MAX_RESOLVE_TEXT_LENGTH,
+        )
+
+        ctx = _resolve_request_context(request, current_user, db)
+        home_user_id = ctx["home_user_id"]
+        if home_user_id is None or len(body.text or "") > MAX_RESOLVE_TEXT_LENGTH:
+            return BaseResponse(
+                success=True,
+                message="称呼解析未命中",
+                data={"resolved": False, "reason": "no_match"},
+            )
+
+        data = resolve_member_by_text(db, home_user_id, body.text)
+        message = "称呼解析成功" if data.get("resolved") else "称呼解析未命中"
+        return BaseResponse(success=True, message=message, data=data)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"称呼解析失败: {e}\n{traceback.format_exc()}")
+        # 服务异常同"未命中"处理（契约 C3 情况③），不阻断设备记录链路
+        return BaseResponse(
+            success=True,
+            message="称呼解析未命中",
+            data={"resolved": False, "reason": "no_match"},
+        )
+
+
+# ============================================================
+# T14：成员级今日汇总 / 家庭周报按成员拆分（PRD F6，家庭整体视图保留）
+# ============================================================
+
+@router.get("/members/daily-summary", response_model=BaseResponse)
+async def get_members_daily_summary_endpoint(
+    date_str: Optional[str] = None,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """今日汇总按成员拆分（member_id 分组聚合，P95 ≤800ms）。
+
+    - 本人行（member_id=null 的记录）+ 各启用成员行
+    - family 整体视图保留不替换（含停用成员的历史记录）
+    """
+    try:
+        from datetime import date as date_cls
+        from shared.services.member_summary_service import get_members_daily_summary
+
+        day = None
+        if date_str:
+            try:
+                day = date_cls.fromisoformat(date_str)
+            except ValueError:
+                return BaseResponse(success=False, message="date 格式应为 YYYY-MM-DD", data=None)
+
+        data = get_members_daily_summary(db, current_user.id, day)
+        return BaseResponse(success=True, message="获取成员今日汇总成功", data=data)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"成员今日汇总失败: {e}\n{traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="成员今日汇总失败")
+
+
+@router.get("/members/weekly-report", response_model=BaseResponse)
+async def get_members_weekly_report_endpoint(
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """家庭周报按 V6 成员拆分（PRD F6：指出"谁的哪项指标不达标"）。
+
+    达标口径与 M4 周报一致（热量 ±20%、饮水足量）；本周无记录的指标不评判。
+    """
+    try:
+        from shared.services.member_summary_service import get_members_weekly_report
+
+        data = get_members_weekly_report(db, current_user.id)
+        return BaseResponse(success=True, message="获取家庭周报成功", data=data)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"成员周报失败: {e}\n{traceback.format_exc()}")
+        raise HTTPException(status_code=500, detail="成员周报失败")
 
 
 # ============================================================

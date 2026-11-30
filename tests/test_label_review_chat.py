@@ -209,7 +209,7 @@ class TestResolveImageParam:
         request = _make_json_request(
             {"message": "看看这个", "image_base64": "  QUJD  ", "session_type": 1}
         )
-        message, session_id, session_type, channel, image = asyncio.run(
+        message, session_id, session_type, channel, image, _target = asyncio.run(
             _resolve_deep_chat_params(request, "", None)
         )
         assert message == "看看这个"
@@ -219,14 +219,14 @@ class TestResolveImageParam:
 
     def test_json_body无图返回None(self):
         request = _make_json_request({"message": "你好"})
-        _, _, _, _, image = asyncio.run(
+        _, _, _, _, image, _target = asyncio.run(
             _resolve_deep_chat_params(request, "", None)
         )
         assert image is None
 
     def test_空字符串图视为无图(self):
         request = _make_json_request({"message": "你好", "image_base64": "   "})
-        _, _, _, _, image = asyncio.run(
+        _, _, _, _, image, _target = asyncio.run(
             _resolve_deep_chat_params(request, "", None)
         )
         assert image is None

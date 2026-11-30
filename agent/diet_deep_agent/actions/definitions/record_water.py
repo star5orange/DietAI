@@ -15,7 +15,9 @@ from typing import Optional
 from pydantic import BaseModel, Field
 
 from agent.diet_deep_agent.actions.context import ActionContext
-from agent.diet_deep_agent.actions.definitions.record_food import _parse_record_time
+from agent.diet_deep_agent.actions.definitions.record_food import (
+    _member_display_name, _parse_record_time,
+)
 from agent.diet_deep_agent.actions.pending import (
     Quantifier,
     build_pending_card,
@@ -137,18 +139,36 @@ async def record_water(params: RecordWaterArgs, ctx: ActionContext) -> ActionRes
 
     # 叙述性提及但未明确要求记录 → 弹「要帮你记录吗？」确认卡（PRD 4.2），
     # 附带当日已饮量供 LLM 结合上下文分析；老人线不弹卡，交给下方记录逻辑。
+    # 2.6：确认凭证携带 member_id（确认卡与落库同一套归属，§59）；卡片显示对象。
     if not params.explicit_request and not ctx.is_elder_channel:
         today_total: Optional[float] = None
         today_goal: Optional[float] = None
+        member_name: Optional[str] = None
         try:
             from shared.models.database import SessionLocal
             from shared.services.water_service import get_daily_water_summary
 
             db = SessionLocal()
             try:
-                daily = get_daily_water_summary(db, ctx.user_id, when.date())
-                today_total = daily["total_intake_ml"]
-                today_goal = daily["daily_goal_ml"]
+                member_name = _member_display_name(db, ctx.member_id)
+                if ctx.member_id:
+                    # 点名成员：汇总按成员口径（复用 T14 成员级汇总）
+                    from shared.services.member_summary_service import get_members_daily_summary
+
+                    row = next(
+                        (
+                            r for r in get_members_daily_summary(db, ctx.user_id, when.date())["members"]
+                            if r["member_id"] == ctx.member_id
+                        ),
+                        None,
+                    )
+                    if row:
+                        today_total = row["water_ml"]
+                        today_goal = row["water_goal_ml"]
+                else:
+                    daily = get_daily_water_summary(db, ctx.user_id, when.date())
+                    today_total = daily["total_intake_ml"]
+                    today_goal = daily["daily_goal_ml"]
             finally:
                 db.close()
         except Exception as _e:  # 上下文数据缺失不阻塞确认卡
@@ -160,6 +180,8 @@ async def record_water(params: RecordWaterArgs, ctx: ActionContext) -> ActionRes
             "amount_text": params.amount_text,
             "drink_type": params.drink_type,
             "record_time": when.isoformat(),
+            # 2.6：归属随凭证走（确认执行时回填 ctx.member_id，落库一致）
+            "member_id": ctx.member_id,
         }
         confirm_token = await register_record_confirm(
             ctx.user_id, action=SPEC.name, label=what, params=confirm_params
@@ -173,6 +195,7 @@ async def record_water(params: RecordWaterArgs, ctx: ActionContext) -> ActionRes
                 "today_goal_ml": today_goal,
             },
             confirm_token=confirm_token,
+            member_name=member_name,
         )
 
     amount = float(params.amount_ml) if params.amount_ml and params.amount_ml > 0 else None
@@ -206,18 +229,42 @@ async def record_water(params: RecordWaterArgs, ctx: ActionContext) -> ActionRes
     try:
         from shared.services.water_service import create_water_record, get_daily_water_summary
 
+        member_name = _member_display_name(db, ctx.member_id)
         record = create_water_record(
             db,
             ctx.user_id,
-            WaterIntakeCreate(amount_ml=int(round(amount)), record_time=when, drink_type=drink_type),
+            WaterIntakeCreate(
+                amount_ml=int(round(amount)), record_time=when, drink_type=drink_type,
+                member_id=ctx.member_id,  # 2.6：点名成员归属（空=账号本人）
+            ),
         )
         water_id = record.id
-        daily = get_daily_water_summary(db, ctx.user_id, when.date())
-        summary_public = {
-            "total_intake_ml": daily["total_intake_ml"],
-            "daily_goal_ml": daily["daily_goal_ml"],
-            "completion_rate": daily["completion_rate"],
-        }
+        if ctx.member_id:
+            # 点名成员：汇总按成员口径（复用 T14 成员级汇总）
+            from shared.services.member_summary_service import get_members_daily_summary
+
+            row = next(
+                (
+                    r for r in get_members_daily_summary(db, ctx.user_id, when.date())["members"]
+                    if r["member_id"] == ctx.member_id
+                ),
+                None,
+            )
+            summary_public = {
+                "total_intake_ml": row["water_ml"] if row else 0,
+                "daily_goal_ml": row["water_goal_ml"] if row else 0,
+                "completion_rate": (
+                    round(row["water_ml"] / row["water_goal_ml"], 2)
+                    if row and row["water_goal_ml"] else 0.0
+                ),
+            }
+        else:
+            daily = get_daily_water_summary(db, ctx.user_id, when.date())
+            summary_public = {
+                "total_intake_ml": daily["total_intake_ml"],
+                "daily_goal_ml": daily["daily_goal_ml"],
+                "completion_rate": daily["completion_rate"],
+            }
     except Exception as e:
         db.rollback()
         logger.exception("record_water 写库失败")
@@ -225,8 +272,9 @@ async def record_water(params: RecordWaterArgs, ctx: ActionContext) -> ActionRes
     finally:
         db.close()
 
+    who = f"{member_name}的" if member_name else ""
     label = f"{params.amount_text} " if params.amount_text else ""
-    message = f"已记录饮水：{label}{amount:g}ml（{drink_type}）。10 分钟内可撤销。"
+    message = f"已记录{who}饮水：{label}{amount:g}ml（{drink_type}）。10 分钟内可撤销。"
     if used_default:
         message += "本渠道按默认量记录，可在记录页修改。"
 
@@ -244,6 +292,8 @@ async def record_water(params: RecordWaterArgs, ctx: ActionContext) -> ActionRes
         message=message,
         data={
             "water_record_id": water_id,
+            "member_id": ctx.member_id,  # 2.6：结果卡标明对象
+            "member_name": member_name,
             "amount_ml": amount,
             "amount_text": params.amount_text,
             "drink_type": drink_type,

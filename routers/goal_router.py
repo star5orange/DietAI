@@ -63,6 +63,44 @@ async def get_daily_goal_status(
                 detail=result.get("error", "获取目标状态失败")
             )
 
+        # 交付文档 §五：daily-status 需含饮水进度与运动摘要（失败不阻塞主响应）
+        water_progress = None
+        exercise_summary = None
+        try:
+            from datetime import date as _date
+            from shared.models.user_models import UserProfile
+            from shared.models.water_models import WaterIntakeRecord
+            from shared.models.exercise_models import ExerciseRecord
+            from sqlalchemy import func
+
+            today = _date.today()
+            profile = db.query(UserProfile).filter(
+                UserProfile.user_id == current_user.id
+            ).first()
+            water_total_ml = db.query(func.coalesce(func.sum(WaterIntakeRecord.amount_ml), 0)).filter(
+                WaterIntakeRecord.user_id == current_user.id,
+                func.date(WaterIntakeRecord.record_time) == today,
+            ).scalar() or 0
+            water_goal_ml = (profile.daily_water_goal if profile and profile.daily_water_goal else 2000)
+            water_progress = {
+                "today_ml": int(water_total_ml),
+                "goal_ml": int(water_goal_ml),
+                "percent": round(float(water_total_ml) / float(water_goal_ml) * 100, 1),
+            }
+            ex = db.query(
+                func.coalesce(func.sum(ExerciseRecord.calories_burned), 0),
+                func.coalesce(func.sum(ExerciseRecord.duration_minutes), 0),
+            ).filter(
+                ExerciseRecord.user_id == current_user.id,
+                ExerciseRecord.record_date == today,
+            ).one()
+            exercise_summary = {
+                "calories_burned": float(ex[0] or 0),
+                "duration_minutes": int(ex[1] or 0),
+            }
+        except Exception:
+            pass
+
         return BaseResponse(
             success=True,
             message="获取每日目标状态成功",
@@ -75,6 +113,8 @@ async def get_daily_goal_status(
                 "warnings": result.get("warnings", []),
                 "bmr": result.get("bmr"),
                 "tdee": result.get("tdee"),
+                "water_progress": water_progress,
+                "exercise_summary": exercise_summary,
                 "timestamp": datetime.now().isoformat()
             }
         )

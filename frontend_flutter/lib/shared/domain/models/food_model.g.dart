@@ -201,6 +201,8 @@ FoodRecord _$FoodRecordFromJson(Map<String, dynamic> json) => FoodRecord(
       cost: (json['cost'] as num?)?.toDouble(),
       sourceTag: json['source_tag'] as String?,
       recordedBy: json['recorded_by_name'] as String?,
+      memberId: (json['member_id'] as num?)?.toInt(),
+      attributedBy: json['attributed_by'] as String?,
     );
 
 Map<String, dynamic> _$FoodRecordToJson(FoodRecord instance) =>
@@ -224,6 +226,8 @@ Map<String, dynamic> _$FoodRecordToJson(FoodRecord instance) =>
       'cost': instance.cost,
       'source_tag': instance.sourceTag,
       'recorded_by_name': instance.recordedBy,
+      'member_id': instance.memberId,
+      'attributed_by': instance.attributedBy,
     };
 
 FoodRecordCreate _$FoodRecordCreateFromJson(Map<String, dynamic> json) =>
@@ -241,6 +245,7 @@ FoodRecordCreate _$FoodRecordCreateFromJson(Map<String, dynamic> json) =>
       targetUserId: (json['target_user_id'] as num?)?.toInt(),
       analyzeOnly: json['analyze_only'] as bool? ?? false,
       presetNutrition: json['preset_nutrition'] as Map<String, dynamic>?,
+      memberId: (json['member_id'] as num?)?.toInt(),
     );
 
 Map<String, dynamic> _$FoodRecordCreateToJson(FoodRecordCreate instance) =>
@@ -258,6 +263,7 @@ Map<String, dynamic> _$FoodRecordCreateToJson(FoodRecordCreate instance) =>
       'target_user_id': instance.targetUserId,
       'analyze_only': instance.analyzeOnly,
       'preset_nutrition': instance.presetNutrition,
+      'member_id': instance.memberId,
     };
 
 NutritionDetailCreate _$NutritionDetailCreateFromJson(

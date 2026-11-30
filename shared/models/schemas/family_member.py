@@ -30,6 +30,11 @@ class FamilyMemberUpdate(BaseModel):
     sort_order: Optional[int] = Field(None, ge=0)
 
 
+class MemberResolveRequest(BaseModel):
+    """称呼解析请求（契约 C3：硬件只传 ASR 原文，不做本地匹配）"""
+    text: str = Field(..., description="ASR 输出的单句文本；超 200 字符返回 resolved=false")
+
+
 class AttributionChangeRequest(BaseModel):
     """记录归属修改（契约 C7：设备纠错 screen / App 手动 manual）"""
     record_type: str = Field(..., description="food / water")

@@ -200,6 +200,8 @@ def sync_offline_records(db: Session, user_id: int, records: List[dict], device=
     synced = 0
     failed = 0
     details = []
+    # C5/T26：成功落库候选（今天落库的最新 1 条生成语音反馈）
+    feedback_candidates = []
 
     for record in records:
         try:
@@ -261,6 +263,10 @@ def sync_offline_records(db: Session, user_id: int, records: List[dict], device=
                 details.append({
                     "type": "water", "status": status, "record_id": water_record.id,
                     "member_id": member_id,
+                })
+                feedback_candidates.append({
+                    "entry": details[-1], "ts": _naive(timestamp),
+                    "member_id": member_id, "desc": f"饮水{amount_ml}ml",
                 })
 
             elif record_type == "food":
@@ -350,10 +356,22 @@ def sync_offline_records(db: Session, user_id: int, records: List[dict], device=
                     "type": "food", "status": status, "record_id": food_record.id,
                     "member_id": member_id, "food_name": food_name,
                 })
+                feedback_candidates.append({
+                    "entry": details[-1], "ts": _naive(timestamp),
+                    "member_id": member_id, "desc": food_name,
+                })
         except Exception as e:
             logger.error(f"Failed to sync record: {e}")
             failed += 1
             details.append({"type": record.get("type", "unknown"), "status": "error", "error": str(e)})
+
+    # C5/T26：挂 member_name（逐条）与 feedback（仅今天落库的最新 1 条，失败宁缺勿滥）
+    try:
+        from shared.services.feedback_service import attach_sync_feedback
+
+        attach_sync_feedback(db, user_id, details, feedback_candidates)
+    except Exception as e:
+        logger.warning(f"反馈挂载失败（不阻塞落库）: {e}")
 
     # Log sync
     log = OfflineSyncLog(

@@ -239,6 +239,11 @@ class FoodRecord {
   final String? sourceTag;
   @JsonKey(name: 'recorded_by_name')
   final String? recordedBy;
+  // V6：归属（A8：本人记录 memberId 为空）；attributed_by=manual 时前端标"由XX代记"
+  @JsonKey(name: 'member_id')
+  final int? memberId;
+  @JsonKey(name: 'attributed_by')
+  final String? attributedBy;
 
   const FoodRecord({
     required this.id,
@@ -260,6 +265,8 @@ class FoodRecord {
     this.cost,
     this.sourceTag,
     this.recordedBy,
+    this.memberId,
+    this.attributedBy,
   });
 
   factory FoodRecord.fromJson(Map<String, dynamic> json) =>
@@ -338,6 +345,10 @@ class FoodRecordCreate {
   @JsonKey(name: 'preset_nutrition')
   final Map<String, dynamic>? presetNutrition;
 
+  // V6: 归属成员（null=本人；确认卡与落库同一套归属，§59）
+  @JsonKey(name: 'member_id')
+  final int? memberId;
+
   const FoodRecordCreate({
     required this.recordDate,
     this.recordTime,
@@ -352,6 +363,7 @@ class FoodRecordCreate {
     this.targetUserId,
     this.analyzeOnly = false,
     this.presetNutrition,
+    this.memberId,
   });
 
   factory FoodRecordCreate.fromJson(Map<String, dynamic> json) =>

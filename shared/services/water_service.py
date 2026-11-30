@@ -40,14 +40,28 @@ def create_water_record(db: Session, user_id: int,
 def get_water_records(
     db: Session, user_id: int,
     start_date: Optional[date] = None, end_date: Optional[date] = None,
-    skip: int = 0, limit: int = 20
+    skip: int = 0, limit: int = 20,
+    member_id: Optional[int] = None,
+    device_id: Optional[int] = None,
 ) -> List[WaterIntakeRecord]:
-    """查询喝水记录"""
+    """查询喝水记录。
+
+    member_id（1.6 读路径补齐）：None=不过滤（现状）；0=本人（member_id 为空）；
+    >0=指定成员。归属校验在 router 层完成。
+    device_id（3.3 T25 溯源）：None=不过滤；>0=只返回该设备上报的记录。
+    """
     query = db.query(WaterIntakeRecord).filter(WaterIntakeRecord.user_id == user_id)
     if start_date:
         query = query.filter(func.date(WaterIntakeRecord.record_time) >= start_date)
     if end_date:
         query = query.filter(func.date(WaterIntakeRecord.record_time) <= end_date)
+    if member_id is not None:
+        if member_id == 0:
+            query = query.filter(WaterIntakeRecord.member_id.is_(None))
+        else:
+            query = query.filter(WaterIntakeRecord.member_id == member_id)
+    if device_id is not None:
+        query = query.filter(WaterIntakeRecord.device_id == device_id)
     return query.order_by(WaterIntakeRecord.record_time.desc(), WaterIntakeRecord.id.desc())\
                 .offset(skip).limit(limit).all()
 
@@ -69,8 +83,12 @@ def _get_daily_water_goal(db: Session, user_id: int, target_date: date, base_goa
 
 
 def get_daily_water_summary(db: Session, user_id: int,
-                            target_date: Optional[date] = None) -> dict:
-    """获取指定日期的喝水汇总"""
+                            target_date: Optional[date] = None,
+                            member_id: Optional[int] = None) -> dict:
+    """获取指定日期的喝水汇总。
+
+    member_id（1.6 读路径补齐）：None=不过滤（现状）；0=本人；>0=指定成员。
+    """
     if target_date is None:
         target_date = date.today()
     profile = db.query(UserProfile).filter(UserProfile.user_id == user_id).first()
@@ -80,7 +98,13 @@ def get_daily_water_summary(db: Session, user_id: int,
     records = db.query(WaterIntakeRecord).filter(
         WaterIntakeRecord.user_id == user_id,
         func.date(WaterIntakeRecord.record_time) == target_date
-    ).all()
+    )
+    if member_id is not None:
+        if member_id == 0:
+            records = records.filter(WaterIntakeRecord.member_id.is_(None))
+        else:
+            records = records.filter(WaterIntakeRecord.member_id == member_id)
+    records = records.all()
 
     total_ml = sum(r.amount_ml for r in records)
     return {

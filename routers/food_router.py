@@ -1658,7 +1658,13 @@ async def get_food_records(
         record_date: Optional[date] = Query(None, description="单日日期(兼容硬件端 record_date 参数)"),
         meal_type: Optional[int] = Query(None, description="餐次类型"),
         page: int = Query(1, ge=1, description="页码"),
-        page_size: int = Query(20, ge=1, le=100, description="每页大小")
+        page_size: int = Query(20, ge=1, le=100, description="每页大小"),
+        member_id: Optional[int] = Query(
+            None, description="成员过滤：None=不过滤；0=本人；>0=指定成员"
+        ),
+        device_id: Optional[int] = Query(
+            None, description="设备溯源：None=不过滤；>0=只看该设备上报"
+        )
 ):
     """获取食物记录列表"""
     try:
@@ -1666,6 +1672,24 @@ async def get_food_records(
         if record_date:
             start_date = record_date
             end_date = record_date
+
+        # V6（1.6 读路径补齐）：member_id 过滤；>0 时校验归属（串号/停用 400）
+        if member_id is not None and member_id > 0:
+            from shared.services.family_member_service import validate_member_read_param
+
+            try:
+                validate_member_read_param(db, current_user.id, member_id)
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+        # V6（3.3 T25 溯源）：device_id 过滤；>0 时校验设备属于本家庭（串号 400）
+        device = None
+        if device_id is not None and device_id > 0:
+            from shared.services.device_service import ensure_family_device
+
+            try:
+                device = ensure_family_device(db, current_user.id, device_id)
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
 
         query = db.query(FoodRecord).filter(FoodRecord.user_id == current_user.id)
 
@@ -1675,6 +1699,14 @@ async def get_food_records(
             query = query.filter(FoodRecord.record_date <= end_date)
         if meal_type:
             query = query.filter(FoodRecord.meal_type == meal_type)
+        if member_id is not None:
+            if member_id == 0:
+                query = query.filter(FoodRecord.member_id.is_(None))
+            else:
+                query = query.filter(FoodRecord.member_id == member_id)
+        if device is not None:
+            # device_id 列存 device_key（String），非 int 主键
+            query = query.filter(FoodRecord.device_id == device.device_key)
 
         # 总数统计
         total = query.count()
@@ -1718,6 +1750,9 @@ async def get_food_records(
                 "analysis_result": _sanitize_analysis_result(record.analysis_result),
                 "cost": float(record.cost) if record.cost else None,
                 "source_tag": record.source_tag,
+                # V6：归属四件套（A8：本人记录 member_id 为空）
+                "member_id": record.member_id,
+                "attributed_by": record.attributed_by,
                 "recorded_by_name": recorder_names.get(record.recorded_by_user_id) if record.recorded_by_user_id is not None else None,
                 "created_at": record.created_at.isoformat(),
                 "updated_at": record.updated_at.isoformat()
@@ -1793,6 +1828,8 @@ async def get_food_records(
                 "summary": summary
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -1981,14 +2018,115 @@ async def add_nutrition_detail(
         db.close()
 
 
+def _member_record_filter(query, member_id: Optional[int]):
+    """member 维度过滤复用：0=本人（member_id 空）；>0=指定成员；None 不过滤"""
+    if member_id == 0:
+        return query.filter(FoodRecord.member_id.is_(None))
+    if member_id is not None:
+        return query.filter(FoodRecord.member_id == member_id)
+    return query
+
+
+def _build_member_daily_summary(db, user_id: int, summary_date: date, member_id: Optional[int]) -> BaseResponse:
+    """成员维度每日营养汇总（实时聚合，不走 user 级汇总表/缓存）
+
+    返回结构与 user 级 summary_data 对齐，前端同一模型消费；
+    water_intake 保持单位 L；运动/健康分无成员维度（运动表未挂 member），给中性值。
+    """
+    from shared.models.water_models import WaterIntakeRecord
+    from datetime import datetime as _dt
+
+    records = _member_record_filter(
+        db.query(FoodRecord).filter(
+            FoodRecord.user_id == user_id,
+            FoodRecord.record_date == summary_date,
+        ),
+        member_id,
+    ).all()
+
+    total_calories = 0.0
+    total_protein = 0.0
+    total_fat = 0.0
+    total_carbohydrates = 0.0
+    total_fiber = 0.0
+    total_sodium = 0.0
+    for record in records:
+        detail = db.query(NutritionDetail).filter(
+            NutritionDetail.food_record_id == record.id
+        ).first()
+        if not detail:
+            continue
+        total_calories += float(detail.calories or 0)
+        total_protein += float(detail.protein or 0)
+        total_fat += float(detail.fat or 0)
+        total_carbohydrates += float(detail.carbohydrates or 0)
+        total_fiber += float(detail.dietary_fiber or 0)
+        total_sodium += float(detail.sodium or 0)
+
+    water_q = db.query(WaterIntakeRecord).filter(
+        WaterIntakeRecord.user_id == user_id,
+        func.date(WaterIntakeRecord.record_time) == summary_date,
+    )
+    if member_id == 0:
+        water_q = water_q.filter(WaterIntakeRecord.member_id.is_(None))
+    elif member_id is not None:
+        water_q = water_q.filter(WaterIntakeRecord.member_id == member_id)
+    water_ml = sum(w.amount_ml for w in water_q.all())
+
+    now_iso = _dt.now().isoformat()
+    summary_data = {
+        "id": None,
+        "user_id": user_id,
+        "member_id": member_id if member_id else None,
+        "summary_date": summary_date.isoformat(),
+        "total_calories": total_calories,
+        "total_protein": total_protein,
+        "total_fat": total_fat,
+        "total_carbohydrates": total_carbohydrates,
+        "total_fiber": total_fiber,
+        "total_sodium": total_sodium,
+        "meal_count": len(records),
+        "water_intake": round(water_ml / 1000.0, 2),
+        "exercise_calories": 0.0,
+        "health_score": None,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+    }
+    return BaseResponse(
+        success=True,
+        message="获取每日营养汇总成功",
+        data=summary_data,
+    )
+
+
 @router.get("/daily-summary/{summary_date}", response_model=BaseResponse)
 async def get_daily_nutrition_summary(
         summary_date: date,
         current_user: User = Depends(get_current_user),
-        db: Session = Depends(get_db)
+        db: Session = Depends(get_db),
+        member_id: Optional[int] = Query(
+            None, description="成员过滤：None=不过滤；0=本人；>0=指定成员"
+        )
 ):
-    """获取每日营养汇总"""
+    """获取每日营养汇总
+
+    V6（1.6 读路径补齐）：member_id 非空时走实时聚合（FoodRecord+NutritionDetail
+    按成员过滤），不读 user 级 DailyNutritionSummary 表、不进缓存。
+    """
     try:
+        # V6：member_id>0 时校验归属（串号/停用 400）
+        if member_id is not None and member_id > 0:
+            from shared.services.family_member_service import validate_member_read_param
+
+            try:
+                validate_member_read_param(db, current_user.id, member_id)
+            except ValueError as ve:
+                raise HTTPException(status_code=400, detail=str(ve))
+
+        # 成员维度：实时聚合（user 级汇总表无 member 维度，不能复用）
+        if member_id is not None:
+            return _build_member_daily_summary(db, current_user.id, summary_date, member_id)
+
         # 先尝试从缓存获取
         cached_summary = cache_service.get_daily_nutrition(current_user.id, summary_date.isoformat())
         if cached_summary:
@@ -2034,6 +2172,8 @@ async def get_daily_nutrition_summary(
             message="获取每日营养汇总成功",
             data=summary_data
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
@@ -2502,6 +2642,7 @@ async def search_nutrition_db(
     """
     result = _NUTRITION_DB.get(name)
     match_type = "exact" if result else None
+    matched_name = name if result else None
 
     if not result:
         # 模糊匹配：食物名包含关键词（最长匹配优先）
@@ -2516,10 +2657,12 @@ async def search_nutrition_db(
             for k, v in _NUTRITION_DB.items():
                 if k in name:
                     result = v
+                    matched_name = k
                     match_type = "fuzzy"
                     break
         else:
             result = _NUTRITION_DB[fuzzy_key]
+            matched_name = fuzzy_key
             match_type = "fuzzy"
 
     if not result:
@@ -2534,7 +2677,7 @@ async def search_nutrition_db(
         message="查询成功",
         data={
             "food_name": name,
-            "matched_name": fuzzy_key if fuzzy_key else name,
+            "matched_name": matched_name or name,
             "found": True,
             "match_type": match_type,
             "nutrition_per_100g": {

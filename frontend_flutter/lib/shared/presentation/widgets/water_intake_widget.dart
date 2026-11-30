@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons/lucide_icons.dart';
 
 import '../../../core/themes/app_colors.dart';
@@ -6,13 +7,19 @@ import '../../../core/themes/app_text_styles.dart';
 import '../../../shared/domain/models/water_intake_model.dart';
 import '../../../shared/presentation/widgets/animated_progress_circle.dart';
 import '../../../services/water_service.dart';
+import '../../../services/family_member_service.dart';
+import '../../../shared/domain/models/family_member_model.dart';
+import '../../../features/family/providers/family_members_provider.dart';
 
-class WaterIntakeWidget extends StatefulWidget {
+class WaterIntakeWidget extends ConsumerStatefulWidget {
   final VoidCallback? onTapDetails;
   final VoidCallback? onWaterRecorded;
   final DateTime selectedDate;
   final bool collapsible;
   final bool initiallyCollapsed;
+
+  /// V6 T13：记录前解析归属（首页实现 scope 规则：成员 scope→该成员；全家→强制选人）
+  final Future<int?> Function()? resolveRecordMember;
 
   const WaterIntakeWidget({
     super.key,
@@ -21,17 +28,20 @@ class WaterIntakeWidget extends StatefulWidget {
     required this.selectedDate,
     this.collapsible = false,
     this.initiallyCollapsed = false,
+    this.resolveRecordMember,
   });
 
   @override
-  State<WaterIntakeWidget> createState() => _WaterIntakeWidgetState();
+  ConsumerState<WaterIntakeWidget> createState() => _WaterIntakeWidgetState();
 }
 
-class _WaterIntakeWidgetState extends State<WaterIntakeWidget>
+class _WaterIntakeWidgetState extends ConsumerState<WaterIntakeWidget>
     with TickerProviderStateMixin {
   final WaterService _waterService = WaterService();
   DailyWaterSummary? _summary;
   List<WaterIntakeRecord> _todayRecords = [];
+  // V6 T20/F5：成员名映射（归属标注 + 改归属选择器）
+  Map<int, String> _memberNames = {};
   bool _isLoading = true;
   bool _isOperating = false;
   late bool _collapsed = widget.initiallyCollapsed;
@@ -54,12 +64,28 @@ class _WaterIntakeWidgetState extends State<WaterIntakeWidget>
     setState(() => _isLoading = true);
     try {
       final dateStr = widget.selectedDate.toIso8601String().substring(0, 10);
-      final summaryResult = await _waterService.getDailySummary(dateStr);
+      // V6 T13：饮水读路径按 scope 过滤（0=本人、>0=成员、null=全家不过滤）
+      final memberFilter =
+          ref.read(familyMembersProvider).scope.queryMemberId;
+      final summaryResult = await _waterService.getDailySummary(dateStr,
+          intMemberIdFilter: memberFilter);
       final recordsResult = await _waterService.getWaterRecords(
         startDate: dateStr,
         endDate: dateStr,
+        intMemberIdFilter: memberFilter,
       );
       final todayRecords = recordsResult.data ?? [];
+
+      // 成员名映射（有成员记录时才拉）
+      if (todayRecords.any((r) => r.memberId != null) &&
+          _memberNames.isEmpty) {
+        final membersResp = await FamilyMemberService().getMembers();
+        if (membersResp.isSuccess && membersResp.data != null) {
+          _memberNames = {
+            for (final m in membersResp.data!.members) m.id: m.displayName,
+          };
+        }
+      }
 
       if (mounted) {
         setState(() {
@@ -77,8 +103,17 @@ class _WaterIntakeWidgetState extends State<WaterIntakeWidget>
     if (_isOperating) return;
     _isOperating = true;
     try {
+      // V6 T13：按首页传入的 scope 规则解析归属
+      // 返回 0=本人（不传 member_id）；>0=该成员；null=取消本次记录
+      int? memberId;
+      if (widget.resolveRecordMember != null) {
+        final resolved = await widget.resolveRecordMember!();
+        if (resolved == null) return;
+        memberId = resolved > 0 ? resolved : null;
+      }
       final result = await _waterService.addWaterIntake(
-          amountMl: amountMl, recordedAt: widget.selectedDate);
+          amountMl: amountMl, recordedAt: widget.selectedDate,
+          memberId: memberId);
 
       if (result.success) {
         await _loadData();
@@ -205,6 +240,109 @@ class _WaterIntakeWidgetState extends State<WaterIntakeWidget>
       }
     } finally {
       _isOperating = false;
+    }
+  }
+
+  /// V6 F5/A6：饮水记录改归属（≤2 步：点记录 → 选成员），C7 attributed_by=manual
+  Future<void> _changeWaterAttribution(WaterIntakeRecord record) async {
+    final membersResp = await FamilyMemberService().getMembers();
+    if (!mounted) return;
+    final members = membersResp.isSuccess && membersResp.data != null
+        ? membersResp.data!.members.where((m) => m.isActive).toList()
+        : <FamilyMember>[];
+    if (membersResp.isSuccess && membersResp.data != null) {
+      _memberNames = {
+        for (final m in membersResp.data!.members) m.id: m.displayName,
+      };
+    }
+
+    final picked = await showModalBottomSheet<Map<String, dynamic>>(
+      context: context,
+      backgroundColor: Colors.transparent,
+      builder: (sheetCtx) => SafeArea(
+        child: Container(
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.only(
+              topLeft: Radius.circular(20),
+              topRight: Radius.circular(20),
+            ),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 40,
+                height: 4,
+                margin: const EdgeInsets.only(top: 12, bottom: 8),
+                decoration: BoxDecoration(
+                  color: AppColors.infoLight,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+              const Padding(
+                padding: EdgeInsets.symmetric(horizontal: 20, vertical: 8),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text('选择归属成员'),
+                ),
+              ),
+              // V6：成员较多时防底部溢出（BOTTOM OVERFLOWED）
+              Flexible(
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      ListTile(
+                        leading: const Icon(LucideIcons.user),
+                        title: const Text('本人'),
+                        onTap: () => Navigator.pop(
+                            sheetCtx, {'member_id': null, 'name': null}),
+                      ),
+                      ...members.map(
+                        (m) => ListTile(
+                          leading: const Icon(LucideIcons.users),
+                          title: Text(m.displayName),
+                          onTap: () => Navigator.pop(sheetCtx,
+                              {'member_id': m.id, 'name': m.displayName}),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    if (picked == null || !mounted) return;
+    final newMemberId = picked['member_id'] as int?;
+    if (newMemberId == record.memberId) return; // 未变化
+
+    final resp = await FamilyMemberService().changeRecordAttribution(
+      recordType: 'water',
+      recordId: int.tryParse(record.id) ?? 0,
+      memberId: newMemberId,
+    );
+    if (!mounted) return;
+    if (resp.isSuccess) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(newMemberId == null
+              ? '已改为本人'
+              : '已改为 ${picked['name']}'),
+          backgroundColor: AppColors.info,
+          duration: const Duration(seconds: 1),
+        ),
+      );
+      _loadData();
+    } else {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('修改失败: ${resp.message}')),
+      );
     }
   }
 
@@ -349,41 +487,63 @@ class _WaterIntakeWidgetState extends State<WaterIntakeWidget>
                       ),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(vertical: 6),
-                        child: Row(
-                          children: [
-                            Container(
-                              width: 36,
-                              height: 36,
-                              decoration: BoxDecoration(
-                                  color: AppColors.infoLight,
-                                  borderRadius: BorderRadius.circular(8)),
-                              child: const Icon(LucideIcons.droplet,
-                                  color: AppColors.info, size: 18),
-                            ),
-                            const SizedBox(width: 12),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(record.formattedAmount,
-                                      style: AppTextStyles.bodyMedium.copyWith(
-                                          fontWeight: FontWeight.w500)),
-                                  // 代记录溯源：显示记录人
-                                  if (record.recordedByName != null &&
-                                      record.recordedByName!.isNotEmpty)
-                                    Text(
-                                      '由${record.recordedByName}记录',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        color: Colors.grey[500],
-                                      ),
-                                    ),
-                                ],
+                        child: InkWell(
+                          // V6 F5：点记录改归属（≤2 步：点记录 → 选成员）
+                          onTap: () => _changeWaterAttribution(record),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                    color: AppColors.infoLight,
+                                    borderRadius: BorderRadius.circular(8)),
+                                child: const Icon(LucideIcons.droplet,
+                                    color: AppColors.info, size: 18),
                               ),
-                            ),
-                            Text(record.formattedTime,
-                                style: AppTextStyles.bodySmall),
-                          ],
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.start,
+                                  children: [
+                                    Text(record.formattedAmount,
+                                        style: AppTextStyles.bodyMedium
+                                            .copyWith(
+                                                fontWeight:
+                                                    FontWeight.w500)),
+                                    // V6 T20/T13：归属标注（成员名 / 代记操作者）
+                                    if (record.memberId != null &&
+                                        _memberNames[record.memberId] !=
+                                            null)
+                                      Text(
+                                        '记给 ${_memberNames[record.memberId]}',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: Colors.grey[600],
+                                        ),
+                                      ),
+                                    // 代记录溯源：显示记录人
+                                    if (record.recordedByName != null &&
+                                        record.recordedByName!.isNotEmpty)
+                                      Text(
+                                        '由${record.recordedByName}记录',
+                                        style: TextStyle(
+                                          fontSize: 10,
+                                          color: Colors.grey[500],
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                              Text(record.formattedTime,
+                                  style: AppTextStyles.bodySmall),
+                              const SizedBox(width: 4),
+                              Icon(LucideIcons.chevronRight,
+                                  size: 14, color: Colors.grey[400]),
+                            ],
+                          ),
                         ),
                       ),
                     );
@@ -398,6 +558,12 @@ class _WaterIntakeWidgetState extends State<WaterIntakeWidget>
 
   @override
   Widget build(BuildContext context) {
+    // V6 T13：scope 变化时自动重拉（修复：饮水组件未随范围切换刷新）
+    ref.listen<FamilyMembersState>(familyMembersProvider, (prev, next) {
+      if (prev == null || prev.scope != next.scope) {
+        _loadData();
+      }
+    });
     final summary = _summary;
     final progress = summary?.progress ?? 0.0;
     final totalMl = summary?.totalMl ?? 0;

@@ -40,6 +40,8 @@ import '../../../profile/presentation/widgets/profile_edit_sheet.dart';
 import 'home_preference_page.dart';
 import '../../domain/home_layout.dart';
 import '../providers/home_layout_provider.dart';
+import '../../../family/providers/family_members_provider.dart';
+import '../../../family/presentation/widgets/member_scope_switcher.dart';
 
 class HomePage extends ConsumerStatefulWidget {
   const HomePage({super.key});
@@ -180,16 +182,21 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
 
     try {
       final dateStr = DateFormat('yyyy-MM-dd').format(date);
+      // V6 T13：按归属范围过滤（self→0 本人；member→id；family→null 不过滤）
+      final memberFilter =
+          ref.read(familyMembersProvider).scope.queryMemberId;
       final result = await _foodService.getFoodRecords(
         startDate: dateStr,
         endDate: dateStr,
+        intMemberIdFilter: memberFilter,
       );
       print(
           '📋 Records API: success=${result.success}, records=${result.data?.records.length ?? 0}, message=${result.message}');
       DailyNutritionSummary? summary;
       try {
         final summaryResult =
-            await _foodService.getDailyNutritionSummary(dateStr);
+            await _foodService.getDailyNutritionSummary(dateStr,
+                intMemberIdFilter: memberFilter);
         summary = summaryResult.data;
       } catch (_) {}
 
@@ -272,6 +279,7 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
             final retryResult = await _foodService.getFoodRecords(
               startDate: dateStr,
               endDate: dateStr,
+              intMemberIdFilter: memberFilter,
             );
             final retryRecords = retryResult.data?.records ?? [];
             if (retryRecords.isNotEmpty) {
@@ -1187,6 +1195,13 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
     _reloadHomeLayout();
   }
 
+  /// V6 T13：归属范围切换 → 只重拉数据，不换页面结构（§7.3）
+  Future<void> _onMemberScopeChanged() async {
+    final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
+    await _foodService.invalidateRecordsCache(dateStr);
+    await _loadDataForDate(_selectedDate);
+  }
+
   void _onWaterRecorded() {
     ref.read(petProvider.notifier).onFoodRecorded();
   }
@@ -1214,6 +1229,9 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
         child: Column(
           children: [
             _buildAppBar(),
+            // V6 T13 记录归属范围切换器（人域显示；宠物模式免疫；无成员账号自动隐藏）
+            if (_selectedPetIndex == null)
+              MemberScopeSwitcher(onChanged: _onMemberScopeChanged),
             // 无宠物用户自动隐藏"我的健康 / 宠物"切换入口
             if (homeLayout.isVisible(HomeModuleId.petSwitcher))
               _buildPetSwitcher(),
@@ -2387,6 +2405,26 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
   Future<void> _executeRecordMethod(
       String method, String mealName, int mealType,
       [String? recordTime]) async {
+    // V6 T13：确定本次记录归属
+    // - "我" → 不传 member_id（现状行为）
+    // - 成员 scope → 传该成员 id
+    // - "全家"（只读聚合）→ 强制先选成员（默认上次那位），取消则不进入记录
+    final membersState = ref.read(familyMembersProvider);
+    int? recordMemberId;
+    if (!membersState.hasNoMembers) {
+      if (membersState.scope.kind == MemberScopeKind.member) {
+        recordMemberId = membersState.scope.memberId;
+      } else if (membersState.scope.isFamily) {
+        recordMemberId = await _pickRecordMember();
+        if (recordMemberId == null) return;
+      }
+    }
+    if (recordMemberId != null) {
+      ref
+          .read(familyMembersProvider.notifier)
+          .setLastRecordMember(recordMemberId);
+    }
+
     final dateStr = DateFormat('yyyy-MM-dd').format(_selectedDate);
     switch (method) {
       case 'ai_scan':
@@ -2400,6 +2438,7 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
                       recordTime: recordTime,
                       costAmount: _pendingCostAmount,
                       costSource: _pendingCostSource,
+                      recordMemberId: recordMemberId,
                     ))).then((_) {
           _clearPendingCost();
           _refreshData();
@@ -2416,6 +2455,7 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
                       recordTime: recordTime,
                       costAmount: _pendingCostAmount,
                       costSource: _pendingCostSource,
+                      recordMemberId: recordMemberId,
                     ))).then((result) {
           _clearPendingCost();
           if (result == true) _refreshData();
@@ -2432,6 +2472,7 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
               recordTime: recordTime,
               costAmount: _pendingCostAmount,
               costSource: _pendingCostSource,
+              recordMemberId: recordMemberId,
             ),
           ),
         ).then((result) {
@@ -2444,6 +2485,92 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
         _clearPendingCost();
         break;
     }
+  }
+
+  /// 记录归属成员选择（从"全家"进入记录时强制调用；A6：一次点选 ≤2 步）
+  ///
+  /// 返回成员 id；选"记给我自己"返回 0；取消返回 null。
+  /// 无成员账号不会走到这里（调用方已排除）。
+  Future<int?> _pickRecordMember() async {
+    final membersState = ref.read(familyMembersProvider);
+    final active = membersState.activeMembers;
+    int? picked = membersState.lastRecordMemberId; // 默认上次那位
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          title: const Text('记给谁？'),
+          contentPadding: const EdgeInsets.fromLTRB(0, 12, 0, 0),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: ListView(
+              shrinkWrap: true,
+              children: [
+                ListTile(
+                  leading: const Icon(Icons.person_outline),
+                  title: const Text('记给我自己'),
+                  selected: picked == 0,
+                  onTap: () => setDialogState(() => picked = 0),
+                ),
+                ...active.map((m) => ListTile(
+                      leading: CircleAvatar(
+                        radius: 16,
+                        backgroundColor: AppColors.primary.withValues(alpha: 0.12),
+                        child: Text(
+                          m.displayName.characters.first,
+                          style: const TextStyle(
+                            fontSize: 13,
+                            color: AppColors.primary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                      title: Text(m.displayName),
+                      selected: picked == m.id,
+                      onTap: () => setDialogState(() => picked = m.id),
+                    )),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: picked == null
+                  ? null
+                  : () => Navigator.pop(ctx, true),
+              child: const Text('确定'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true) return null;
+    return picked == 0 ? 0 : picked;
+  }
+
+  /// V6 T13：饮水记录归属解析（WaterIntakeWidget 记录前回调）
+  /// 返回 0=本人（不传 member_id）；>0=成员 id；null=取消本次记录
+  Future<int?> _resolveWaterRecordMember() async {
+    final membersState = ref.read(familyMembersProvider);
+    if (membersState.hasNoMembers) return 0;
+    if (membersState.scope.kind == MemberScopeKind.member) {
+      final id = membersState.scope.memberId;
+      if (id != null) {
+        ref.read(familyMembersProvider.notifier).setLastRecordMember(id);
+      }
+      return id;
+    }
+    if (membersState.scope.isFamily) {
+      final id = await _pickRecordMember();
+      if (id != null) {
+        ref.read(familyMembersProvider.notifier).setLastRecordMember(id);
+      }
+      return id;
+    }
+    return 0;
   }
 
   Future<void> _navigateToSavedMeals(String mealName, int mealType,
@@ -2574,6 +2701,7 @@ class _HomePageState extends ConsumerState<HomePage> with RouteAware {
             selectedDate: _selectedDate,
             collapsible: true,
             initiallyCollapsed: true,
+            resolveRecordMember: _resolveWaterRecordMember,
           ),
       // 节气相关（横幅 + 今日节气卡，默认收起的折叠区）
       HomeModuleId.solarTerm: () => _FoldSection(

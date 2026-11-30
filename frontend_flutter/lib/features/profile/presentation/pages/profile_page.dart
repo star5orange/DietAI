@@ -16,6 +16,8 @@ import 'help_center_page.dart';
 import 'about_us_page.dart';
 import '../../../advisor/presentation/pages/advisor_style_page.dart';
 import 'device_binding_page.dart';
+import 'device_list_page.dart';
+import '../../../family/presentation/pages/member_management_page.dart';
 import '../../../../core/services/api_service.dart';
 
 class ProfilePage extends ConsumerStatefulWidget {
@@ -371,14 +373,27 @@ class _ProfilePageState extends ConsumerState<ProfilePage> {
             },
           ),
           _buildMenuItem(
-            icon: LucideIcons.cpu,
-            title: '设备绑定',
-            subtitle: '绑定或管理您的智能硬件设备',
+            icon: LucideIcons.users,
+            title: '家庭成员',
+            subtitle: '管理家人档案，记录归属到人',
             onTap: () {
               Navigator.push(
                 context,
                 MaterialPageRoute(
-                  builder: (context) => const DeviceBindingPage(),
+                  builder: (context) => const MemberManagementPage(),
+                ),
+              );
+            },
+          ),
+          _buildMenuItem(
+            icon: LucideIcons.cpu,
+            title: '设备绑定',
+            subtitle: '管理您的智能硬件设备',
+            onTap: () {
+              Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (context) => const DeviceListPage(),
                 ),
               );
             },

@@ -26,6 +26,10 @@ class ActionContext:
     thread_id: Optional[str] = None
     is_pet_session: bool = False
     input_channel: str = "app"
+    # V6 T17：成员点名（契约 C3 衔接）。Router 校验归属后经 configurable 注入；
+    # 同 user_id 一样不进 args_schema（§38）——模型输出称呼，后端解析校验，
+    # 写动作落库时从本上下文取 member_id（2.6 存量动作透传），防编造防串号。
+    member_id: Optional[int] = None
     raw: dict[str, Any] = field(default_factory=dict)
 
     @property
@@ -48,11 +52,20 @@ class ActionContext:
             except (TypeError, ValueError):
                 user_id = None
 
+        raw_member_id = cfg.get("target_member_id")
+        member_id: Optional[int] = None
+        if raw_member_id is not None:
+            try:
+                member_id = int(raw_member_id)
+            except (TypeError, ValueError):
+                member_id = None
+
         thread_id = cfg.get("thread_id")
         return cls(
             user_id=user_id,
             thread_id=str(thread_id) if thread_id is not None else None,
             is_pet_session=bool(cfg.get("is_pet_session")),
             input_channel=str(cfg.get("input_channel") or "app"),
+            member_id=member_id,
             raw=dict(cfg),
         )

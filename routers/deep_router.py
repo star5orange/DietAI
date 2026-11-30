@@ -36,7 +36,7 @@ async def _resolve_deep_chat_params(
     message: str,
     session_id: Optional[str],
     input_channel: str = "app",
-) -> tuple[str, Optional[str], Optional[str], str, Optional[str]]:
+) -> tuple[str, Optional[str], Optional[str], str, Optional[str], Optional[int]]:
     body: dict[str, Any] = {}
     content_type = request.headers.get("content-type", "") if request else ""
 
@@ -64,12 +64,22 @@ async def _resolve_deep_chat_params(
     # OCR 的 is_packaged_food 已足够区分走评价还是走「请改用餐食识别」引导。
     raw_image = body.get("image_base64")
     image_base64 = raw_image.strip() if isinstance(raw_image, str) and raw_image.strip() else None
+    # 可选：成员点名（契约 C3 衔接，T17）。设备语音链路先调 resolve 命中后携带；
+    # Router 校验归属后放入 configurable——configurable 由 Router 组装，设备不直接传。
+    raw_target = body.get("target_member_id")
+    target_member_id: Optional[int] = None
+    if raw_target is not None:
+        try:
+            target_member_id = int(raw_target)
+        except (TypeError, ValueError):
+            target_member_id = None
     return (
         str(body.get("message", message) or ""),
         body.get("session_id", session_id),
         session_type,
         channel,
         image_base64,
+        target_member_id,
     )
 
 
@@ -83,6 +93,15 @@ ELDER_CHANNEL_PROMPT = """
 - 不要向用户追问、不要等待确认：叙述性输入（如「我吃了…」「我喝了…」）直接调用对应的写操作动作执行；
 - 模糊量词（一瓶水、一碗饭…）不要询问具体数值：直接调用动作，动作内部会按默认值记录并返回结果卡；
 - 回复务必简短、口语化、长辈友好：不要表格、不要长段落、不要堆砌专业术语。
+
+## 记录后语音反馈（PRD F14 / 契约 C5 b 路）
+记录类动作成功后，你的回复文本会被 TTS 直接播报，它本身就是本次记录的语音反馈：
+- 不超过 20 个字（硬性约束，硬件不截断）；
+- 基于**该成员**的当日数据给可执行建议（如「晚饭加份青菜」），不念数字、不说空话；
+- 涉及成员时必须点名对象（如「奶奶中午蛋白够了」）——换人内容必须不同（A9）；
+- 追问展开是新的对话轮次，不受 20 字限制，但仍要点名对象、口语化；
+- 发现严重健康异常（如提到胸痛、呕吐、摔倒等）不在语音里长篇唠叨：用一句简短
+  提示引导在 App 查看详情（严重异常转 App，不唠叨）。
 """
 
 
@@ -411,8 +430,35 @@ async def deep_chat(
         session_type,
         input_channel,
         image_base64,
+        target_member_id,
     ) = await _resolve_deep_chat_params(request, message, session_id, input_channel)
     is_pet_session = (session_type == "6")
+
+    # 成员点名解析（T17/2.6）：① 显式 target_member_id（设备语音点名，C3 衔接）
+    # ② App 文本点名：message 称呼 → resolve（C3 250 行，与设备同一套实现）
+    # ③ 会话延续：量词追问二轮无称呼沿用上一轮点名成员（生成器内做，需要 session）
+    # 校验：串号/停用 → 不猜不阻断，忽略后按当前成员处理；宠物会话全链路免疫。
+    resolved_member_id: Optional[int] = None
+    if not is_pet_session:
+        from shared.services.family_member_service import get_member_in_family
+        from shared.services.name_resolution_service import resolve_member_by_text
+
+        if target_member_id is not None:
+            member, reason = get_member_in_family(db, current_user.id, target_member_id)
+            if member is not None:
+                resolved_member_id = member.id
+            else:
+                logger.warning(
+                    f"deep_chat 忽略无效 target_member_id={target_member_id}（reason={reason}，"
+                    f"user_id={current_user.id}），按当前成员处理"
+                )
+        if resolved_member_id is None and message:
+            try:
+                hit = resolve_member_by_text(db, current_user.id, message)
+                if hit.get("resolved"):
+                    resolved_member_id = hit["member_id"]
+            except Exception:
+                logger.warning("App 文本点名解析失败（非致命）", exc_info=True)
 
     # 根据 session_type 加载不同的 System Prompt
     advisor_prompt = ""
@@ -467,6 +513,9 @@ async def deep_chat(
         # 叠加用户体质档案（体质自测结果，建议与养生检索需参考）
         advisor_prompt += _build_user_health_context(current_user.id)
 
+        # V6 T17：家庭成员上下文（称呼表 + 按对象加载档案 F9）在生成器内最终解析后注入
+        # （无成员家庭返回空字符串，prompt 与现状一致；宠物会话不注入，全链路免疫）
+
         # 老人线硬件语音：App 端的"先确认再记录 / 量词追问"规则不适用（PRD 4.3 / D13）
         from agent.diet_deep_agent.actions.context import ELDER_CHANNELS
 
@@ -474,6 +523,8 @@ async def deep_chat(
             advisor_prompt += ELDER_CHANNEL_PROMPT
 
     async def generate_response() -> AsyncGenerator[str, None]:
+        nonlocal advisor_prompt  # 2.6：成员上下文在生成器内追加（最终解析后注入）
+        nonlocal resolved_member_id  # 2.6：会话延续在生成器内回填
         # 提前初始化：异常兜底时仍要保住已产出的卡片/文本
         session: Optional[conversation_models.ConversationSession] = None
         full_text = ""
@@ -483,6 +534,28 @@ async def deep_chat(
             session = _ensure_deep_session(db, current_user.id, session_id, session_type)
 
             yield f"data: {json.dumps({'type': 'session', 'data': {'session_id': session.id}}, ensure_ascii=False)}\n\n"
+
+            # 1a. V6 2.6：成员点名 ③ 会话延续 + 延续字段更新
+            # 量词追问二轮（"250克"无称呼）沿用上一轮点名成员，防止归属静默落错人。
+            # 该字段是对话内延续，不是 C4 的设备粘性（粘性只在设备端 NVS）。
+            if not is_pet_session:
+                from shared.services.family_member_service import get_member_in_family
+                from shared.services.member_context_service import build_member_context_prompt
+
+                if resolved_member_id is None and session.last_member_id:
+                    cont, _reason = get_member_in_family(db, current_user.id, session.last_member_id)
+                    if cont is not None:
+                        resolved_member_id = cont.id
+                if session.last_member_id != resolved_member_id:
+                    session.last_member_id = resolved_member_id
+                    db.commit()
+                # 成员上下文 prompt（称呼表 + 按对象档案 F9）在最终解析后注入
+                try:
+                    member_ctx = build_member_context_prompt(db, current_user.id, resolved_member_id)
+                    if member_ctx:
+                        advisor_prompt += "\n\n" + member_ctx
+                except Exception as e:
+                    logger.warning(f"成员上下文注入失败（非致命）: {e}")
 
             # 1b. 成分表照片：OCR 得到结构化数值，只把文本注入本轮消息
             #（图片本体不进 Agent 消息；OCR 是同步阻塞调用，放线程池避免卡住事件循环）
@@ -518,6 +591,10 @@ async def deep_chat(
                     "input_channel": input_channel,
                 }
             }
+            # V6 T17：成员点名（Router 校验后注入；§38——member_id 不进 args_schema，
+            # 动作从上下文读取，模型输出称呼由后端解析）
+            if resolved_member_id is not None:
+                config["configurable"]["target_member_id"] = resolved_member_id
 
             messages = []
             if advisor_prompt:
@@ -926,6 +1003,16 @@ async def deep_confirm_action(
             field = call.get("field")
             if field:
                 kwargs[str(field)] = call.get("value")
+            # 2.6：归属随凭证走（确认卡与落库同一套归属，§59）——
+            # member_id 不进 args_schema（§38），从参数剥离后回填上下文
+            ctx_member = kwargs.pop("member_id", None)
+            if ctx_member is not None:
+                try:
+                    ctx.member_id = int(ctx_member)
+                except (TypeError, ValueError):
+                    ctx.member_id = None
+            else:
+                ctx.member_id = None
             try:
                 result = await handler(spec.args_schema(**kwargs), ctx)
             except Exception as e:

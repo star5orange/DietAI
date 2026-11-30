@@ -23,6 +23,9 @@ def _water_record_to_dict(record) -> dict:
         "record_time": record.record_time.isoformat() if hasattr(record.record_time, 'isoformat') else str(record.record_time),
         "drink_type": record.drink_type,
         "created_at": record.created_at.isoformat() if hasattr(record.created_at, 'isoformat') else str(record.created_at),
+        # V6：归属字段（A8：本人记录 member_id 为空）
+        "member_id": record.member_id,
+        "attributed_by": record.attributed_by,
         # fields that the frontend WaterIntakeRecord model also expects (aliased)
         "notes": record.drink_type,
         "recorded_at": record.record_time.isoformat() if hasattr(record.record_time, 'isoformat') else str(record.record_time),
@@ -63,10 +66,30 @@ def list_records(
     end_date: Optional[date] = None,
     skip: int = 0,
     limit: int = 20,
+    member_id: Optional[int] = None,
+    device_id: Optional[int] = None,
     db: Session = Depends(get_db),
     user=Depends(get_current_user),
 ):
-    records = get_water_records(db, user.id, start_date, end_date, skip, limit)
+    """member_id（1.6）：None=不过滤；0=本人；>0=指定成员。
+    device_id（3.3 溯源）：None=不过滤；>0=只看该设备上报（串号 400）"""
+    from shared.services.family_member_service import validate_member_read_param
+    from shared.services.device_service import ensure_family_device
+
+    try:
+        if member_id is not None and member_id > 0:
+            validate_member_read_param(db, user.id, member_id)
+        device = None
+        if device_id is not None and device_id > 0:
+            device = ensure_family_device(db, user.id, device_id)
+    except ValueError as ve:
+        raise HTTPException(status_code=400, detail=str(ve))
+
+    records = get_water_records(
+        db, user.id, start_date, end_date, skip, limit,
+        member_id=member_id,
+        device_id=device.device_key if device is not None else None,
+    )
 
     # 批量查询代记录人用户名（recorded_by_user_id -> username）
     recorder_ids = {r.recorded_by_user_id for r in records if r.recorded_by_user_id is not None}
@@ -91,8 +114,22 @@ def list_records(
 
 
 @router.get("/daily-summary/{target_date}")
-def daily_summary(target_date: date, db: Session = Depends(get_db), user=Depends(get_current_user)):
-    summary = get_daily_water_summary(db, user.id, target_date)
+def daily_summary(
+    target_date: date,
+    member_id: Optional[int] = None,
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    """member_id（1.6 读路径补齐）：None=不过滤；0=本人；>0=指定成员（串号/停用 400）"""
+    if member_id is not None and member_id > 0:
+        from shared.services.family_member_service import validate_member_read_param
+
+        try:
+            validate_member_read_param(db, user.id, member_id)
+        except ValueError as ve:
+            raise HTTPException(status_code=400, detail=str(ve))
+
+    summary = get_daily_water_summary(db, user.id, target_date, member_id=member_id)
     return BaseResponse(
         success=True,
         message="获取每日饮水汇总成功",

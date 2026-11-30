@@ -24,7 +24,7 @@ class AdvisorSettingsUpdate(BaseModel):
         None, description="人类关注营养素: calories / protein / carb / fat / micronutrient"
     )
     response_style: Optional[str] = Field(
-        None, description="回复风格: concise / detailed / example_rich"
+        None, description="回复风格: professional / friendly / motivating / detailed（兼容旧值 concise / example_rich）"
     )
     pet_advisor_style: Optional[str] = Field(
         None, description="宠物顾问风格: vet_assistant / pet_nutritionist / pet_caregiver"
@@ -82,6 +82,17 @@ async def update_settings(
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"无效的宠物顾问风格，可选值: {', '.join(valid_pet_styles)}",
+        )
+
+    # 校验回复风格（与 GET /response-styles 枚举一致；兼容历史 concise/example_rich）
+    valid_response_styles = {
+        "professional", "friendly", "motivating", "detailed",
+        "concise", "example_rich",
+    }
+    if request.response_style is not None and request.response_style not in valid_response_styles:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"无效的回复风格，可选值: {', '.join(sorted(valid_response_styles))}",
         )
 
     try:

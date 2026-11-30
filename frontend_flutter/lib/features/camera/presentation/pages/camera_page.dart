@@ -26,6 +26,8 @@ class CameraPage extends ConsumerStatefulWidget {
   // 代记录：目标家人用户ID（为空表示记录给自己）
   final int? proxyTargetUserId;
   final String? proxyTargetName;
+  // V6：归属家庭成员 id（null=本人；与 proxy 代记录互斥使用）
+  final int? recordMemberId;
   // 自动弹出相册选择（对话页「拍照/相册」二选一弹窗的相册路径）：
   // 进入后不初始化相机、直接弹系统相册；取消后再降级初始化取景器
   final bool autoPickGallery;
@@ -46,6 +48,7 @@ class CameraPage extends ConsumerStatefulWidget {
     this.costSource,
     this.proxyTargetUserId,
     this.proxyTargetName,
+    this.recordMemberId,
     this.autoPickGallery = false,
     this.initialLabelMode = false,
     this.allowModeSwitch = true,
@@ -231,6 +234,7 @@ class _CameraPageState extends ConsumerState<CameraPage> {
         cost: widget.costAmount,
         sourceTag: widget.costSource,
         targetUserId: widget.proxyTargetUserId,
+        memberId: widget.recordMemberId,
       );
 
       // 立即跳转到分析页面并传递流式数据
@@ -492,6 +496,7 @@ class _CameraPageState extends ConsumerState<CameraPage> {
       analyzeOnly: true, // 先分析、用户确认后再落库（与餐食流程一致）
       // 精确营养值：跳过 AI 估算，仅生成 AI 建议
       presetNutrition: _buildPresetNutrition(displayName, amount, per100g),
+      memberId: widget.recordMemberId,
     );
 
     final analysisStream = _foodService.createFoodRecordStream(pending);

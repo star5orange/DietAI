@@ -12,6 +12,10 @@ class ApiService {
   factory ApiService() => _instance;
   ApiService._internal();
 
+  /// 会话过期回调：刷新令牌失败、令牌被清除时触发（由认证状态层注册，
+  /// 用于把用户重定向回登录页，避免停留在需要登录的页面上反复失败）
+  static void Function()? onSessionExpired;
+
   Dio? _dio;
   static const _storage = FlutterSecureStorage();
 
@@ -65,6 +69,7 @@ class ApiService {
           // 避免递归刷新令牌
           if (error.requestOptions.path.contains('/auth/refresh-token')) {
             await _clearTokens();
+            _notifySessionExpired();
             handler.next(error);
             return;
           }
@@ -90,11 +95,24 @@ class ApiService {
 
           // 刷新失败，清除令牌
           await _clearTokens();
+          _notifySessionExpired();
         }
 
         handler.next(error);
       },
     ));
+  }
+
+  /// 通知会话过期（回调由认证状态层注册）
+  void _notifySessionExpired() {
+    try {
+      final callback = ApiService.onSessionExpired;
+      if (callback != null) {
+        callback();
+      }
+    } catch (_) {
+      // 回调异常不影响错误传递
+    }
   }
 
   /// 获取访问令牌

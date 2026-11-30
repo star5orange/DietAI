@@ -18,6 +18,8 @@ class TextDescribePage extends StatefulWidget {
   final String? initialFoodName;
   // 代记录：目标家人用户ID（为空表示记录给自己）
   final int? proxyTargetUserId;
+  // V6：归属家庭成员 id（null=本人）
+  final int? recordMemberId;
 
   const TextDescribePage({
     super.key,
@@ -29,6 +31,7 @@ class TextDescribePage extends StatefulWidget {
     this.costSource,
     this.initialFoodName,
     this.proxyTargetUserId,
+    this.recordMemberId,
   });
 
   @override
@@ -262,6 +265,7 @@ class _TextDescribePageState extends State<TextDescribePage> {
       cost: _costAmount ?? widget.costAmount,
       sourceTag: _costSource ?? widget.costSource,
       targetUserId: widget.proxyTargetUserId,
+      memberId: widget.recordMemberId,
     );
   }
 

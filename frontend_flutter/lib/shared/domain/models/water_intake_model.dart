@@ -8,6 +8,9 @@ class WaterIntakeRecord {
   final String recordedAt;
   final String createdAt;
   final String? recordedByName;
+  // V6：归属（A8：本人记录 memberId 为空）；F5 App 端可改归属
+  final int? memberId;
+  final String? attributedBy;
 
   WaterIntakeRecord({
     required this.id,
@@ -16,6 +19,8 @@ class WaterIntakeRecord {
     required this.recordedAt,
     required this.createdAt,
     this.recordedByName,
+    this.memberId,
+    this.attributedBy,
   });
 
   factory WaterIntakeRecord.fromJson(Map<String, dynamic> json) {
@@ -26,6 +31,8 @@ class WaterIntakeRecord {
       recordedAt: json['recorded_at'] as String,
       createdAt: json['created_at'] as String,
       recordedByName: json['recorded_by_name'] as String?,
+      memberId: (json['member_id'] as num?)?.toInt(),
+      attributedBy: json['attributed_by'] as String?,
     );
   }
 
@@ -37,6 +44,8 @@ class WaterIntakeRecord {
       'recorded_at': recordedAt,
       'created_at': createdAt,
       'recorded_by_name': recordedByName,
+      'member_id': memberId,
+      'attributed_by': attributedBy,
     };
   }
 

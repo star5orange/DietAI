@@ -55,6 +55,7 @@ def build_record_confirm_card(
     params: dict[str, Any],
     analysis: Optional[dict[str, Any]] = None,
     confirm_token: Optional[str] = None,
+    member_name: Optional[str] = None,
 ) -> ActionResult:
     """叙述性提及但未明确要求记录时的确认卡（PRD 4.2 / 需求 2026-09-26）。
 
@@ -65,12 +66,16 @@ def build_record_confirm_card(
     前端直调 /deep/actions/confirm 按原参数执行，不再经模型重新理解，凭证券后作废。
     传 None（如动作上下文缺 user_id）时卡片不带凭证，前端退回旧的文字路径。
 
+    member_name：V6 2.6 点名成员时显示对象（确认卡显示对象正确，PRD F5/F10）；
+    空时按账号本人表述。
+
     老人线（hardware）不弹卡，走下方直接记录逻辑。
 
     message 写给 LLM 看：指引它先用 analysis 里带的营养/上下文数据做简短分析，
     再提示用户点按钮；analysis 会被提升到 data 顶层，方便 LLM 读取。
     """
-    question = f"要我帮你记录一下吗？将把「{what}」记入你的数据。"
+    target = member_name or "你的"
+    question = f"要我帮你记录一下吗？将把「{what}」记入{target}数据。"
     data: dict[str, Any] = {
         "question": question,
         "action": action,
@@ -83,6 +88,8 @@ def build_record_confirm_card(
         "params": params,
         "options": list(RECORD_CONFIRM_OPTIONS),
     }
+    if member_name:
+        data["member_name"] = member_name  # 2.6：卡片显示对象
     if confirm_token:
         data["confirm_token"] = confirm_token
     if analysis:

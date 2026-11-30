@@ -583,6 +583,8 @@ class _FoodAnalysisPageState extends ConsumerState<FoodAnalysisPage>
         'cost': _costAmount ?? pending?.cost,
         'source_tag': _costSource ?? pending?.sourceTag,
         'target_user_id': pending?.targetUserId,
+        // V6：归属成员随确认卡落库（确认卡与落库同一套归属，§59）
+        'member_id': pending?.memberId,
         'nutrition_facts': nfMap,
         'recommendations': _recommendations,
         'short_comment': _shortComment,

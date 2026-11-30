@@ -11,6 +11,7 @@ from agent.diet_deep_agent.actions.definitions import (
     query_cost,
     query_exam,
     query_family,
+    query_member_context,
     query_nutrition,
     query_pet,
     query_today,
@@ -60,7 +61,13 @@ _HEALTH_PROFILE_MODULES = (
     set_health_target,
 )
 
-_MODULES = _V51_MODULES + _V52_MODULES + _GUIDE_MODULES + _HEALTH_PROFILE_MODULES
+# V6 2.3 T18 跨成员对话查询（"我妈今天吃了什么"）：只加定义，不改注册表
+_MEMBER_QUERY_MODULES = (query_member_context,)
+
+_MODULES = (
+    _V51_MODULES + _V52_MODULES + _GUIDE_MODULES + _HEALTH_PROFILE_MODULES
+    + _MEMBER_QUERY_MODULES
+)
 
 
 def register_all(registry: ActionRegistry) -> None:

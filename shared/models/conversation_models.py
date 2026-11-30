@@ -18,6 +18,8 @@ class ConversationSession(Base):
     created_at = Column(DateTime, default=func.now())
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now())
     last_message_at = Column(DateTime, nullable=True)
+    # V6 2.6：会话最近一次点名的成员（对话内延续，非 C4 设备粘性；量词追问二轮无称呼时沿用）
+    last_member_id = Column(Integer, nullable=True)
     
     # 关系
     user = relationship("User", back_populates="conversations")

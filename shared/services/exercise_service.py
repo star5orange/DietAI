@@ -106,6 +106,18 @@ def update_exercise_record(db: Session, record_id: int, user_id: int,
         setattr(db_record, key, value)
     db.flush()
 
+    # 显式未传 calories_burned 时按新时长/强度重算（与 create 口径一致）
+    if update_data.get("calories_burned") is None and (
+        "exercise_type" in update_data or "duration_minutes" in update_data
+        or "intensity" in update_data
+    ):
+        db_record.calories_burned = calculate_calories(
+            db, user_id, db_record.exercise_type,
+            db_record.duration_minutes, db_record.intensity,
+            db_record.distance_km,
+        )
+        db.flush()
+
     # 重新计算当天汇总（始终基于数据库中当天全部记录求和）
     _recalc_daily_exercise(db, user_id, db_record.record_date)
     # 如果日期变了，旧日期的汇总也要重算

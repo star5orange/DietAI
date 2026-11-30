@@ -317,6 +317,7 @@ class FoodService {
     int? mealType,
     int page = 1,
     int pageSize = 20,
+    int? intMemberIdFilter,
   }) async {
     try {
       final queryParams = <String, dynamic>{
@@ -327,6 +328,8 @@ class FoodService {
       if (startDate != null) queryParams['start_date'] = startDate;
       if (endDate != null) queryParams['end_date'] = endDate;
       if (mealType != null) queryParams['meal_type'] = mealType;
+      // V6 成员过滤：0=本人；>0=成员；null=不过滤（全家）
+      if (intMemberIdFilter != null) queryParams['member_id'] = intMemberIdFilter;
 
       final response = await _apiService.get(
         '/foods/records',
@@ -444,10 +447,16 @@ class FoodService {
 
   /// 获取每日营养汇总
   Future<ApiResponse<DailyNutritionSummary>> getDailyNutritionSummary(
-      String summaryDate) async {
+      String summaryDate,
+      {int? intMemberIdFilter}) async {
     try {
-      final response =
-          await _apiService.get('/foods/daily-summary/$summaryDate');
+      // V6 成员过滤：0=本人；>0=成员；null=不过滤
+      final response = await _apiService.get(
+        '/foods/daily-summary/$summaryDate',
+        queryParameters: {
+          if (intMemberIdFilter != null) 'member_id': intMemberIdFilter,
+        },
+      );
 
       if (response.success) {
         final summary = DailyNutritionSummary.fromJson(
@@ -966,8 +975,12 @@ class FoodService {
   }
 
   /// 获取指定日期的食物记录列表（带缓存）
-  Future<ApiResponse<List<FoodRecord>>> getFoodRecordsByDay(String date) async {
-    final cacheKey = 'food_records_$date';
+  ///
+  /// V6 成员过滤：memberIdFilter 0=本人；>0=成员；null=不过滤（缓存键按成员隔离）
+  Future<ApiResponse<List<FoodRecord>>> getFoodRecordsByDay(String date,
+      {int? memberIdFilter}) async {
+    final cacheKey =
+        memberIdFilter == null ? 'food_records_$date' : 'food_records_${date}_m${memberIdFilter}';
 
     try {
       // 1. 检查内存缓存
@@ -1017,6 +1030,7 @@ class FoodService {
         startDate: date,
         endDate: date,
         pageSize: 100,
+        intMemberIdFilter: memberIdFilter,
       );
 
       print('📤 服务器响应: success=${result.success}, message=${result.message}');

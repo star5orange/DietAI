@@ -312,7 +312,7 @@ class _RealPetDetailPageState extends ConsumerState<RealPetDetailPage>
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.center,
                           children: [
-                            const SizedBox(height: 40),
+                            const SizedBox(height: 32),
                             // 宠物头像
                             Container(
                               width: 80,

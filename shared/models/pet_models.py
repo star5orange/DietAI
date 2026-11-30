@@ -22,6 +22,7 @@ class VirtualPetState(Base):
     current_skin = Column(String(50), nullable=False, default="default")
     unlocked_skins = Column(PortableJSON, nullable=False, default=list)
     habit_score = Column(Integer, nullable=False, default=0)
+    is_visible = Column(Boolean, nullable=False, default=True)
     version = Column(Integer, nullable=False, default=1)
     pet_name = Column(String(50), nullable=True)
     custom_messages = Column(PortableJSON, nullable=True, default=dict)

@@ -297,3 +297,9 @@ test_redis_fix.py
 
 # Flutter local pub cache residue (jni build artifacts)
 frontend_flutter/.local_pub/
+
+# 本地联调设备令牌（不入库）
+scripts/dev_device_tokens.txt
+
+# V6 手工测试指南（本地使用，不入库）
+docs/DietAI_Milestone6_手工测试指南.md

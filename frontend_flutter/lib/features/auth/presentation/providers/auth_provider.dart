@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import '../../../../core/constants/app_constants.dart';
+import '../../../../core/services/api_service.dart';
 import '../../../../core/services/websocket_service.dart';
 import '../../../../shared/domain/models/user_model.dart';
 import '../../domain/services/auth_service.dart';
@@ -27,6 +28,17 @@ class AuthStateNotifier extends StateNotifier<AsyncValue<User?>> {
   AuthStateNotifier(this._authService, this._ref)
       : super(const AsyncValue.loading()) {
     _initializeAuth();
+    // 会话过期（401 且刷新失败）时同步认证状态 → 路由自动跳转登录页
+    ApiService.onSessionExpired = _handleSessionExpired;
+  }
+
+  /// API 层检测到会话过期（令牌已被清除）
+  void _handleSessionExpired() {
+    print('⚠️ 会话过期，返回登录页');
+    WebSocketService().disconnect();
+    if (state.value != null) {
+      state = const AsyncValue.data(null);
+    }
   }
 
   /// 初始化认证状态

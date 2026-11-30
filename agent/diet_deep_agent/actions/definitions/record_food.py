@@ -147,6 +147,16 @@ SPEC = ActionSpec(
 )
 
 
+def _member_display_name(db: Any, member_id: Optional[int]) -> Optional[str]:
+    """点名成员的显示名（2.6：消息与卡片点名对象）；None = 账号本人"""
+    if member_id is None:
+        return None
+    from shared.models.family_models import FamilyMember
+
+    member = db.query(FamilyMember).filter(FamilyMember.id == member_id).first()
+    return member.display_name if member else None
+
+
 async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResult:
     """写入一条饮食记录，并登记撤销凭证"""
     if ctx.user_id is None:
@@ -165,7 +175,7 @@ async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResul
     # 老人线（hardware 语音）不弹卡，交给下方记录逻辑（默认值/明确值直接落库）。
     if not params.explicit_request and not ctx.is_elder_channel:
         return await _confirm_card_with_nutrition(
-            params, when, meal_type, source_tag, ctx.user_id
+            params, when, meal_type, source_tag, ctx.user_id, ctx.member_id
         )
 
     # 模糊量词（PRD 4.3）：明确数值优先；没有数值但话里有量词时，
@@ -200,6 +210,7 @@ async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResul
     try:
         from shared.models.food_models import FoodRecord, NutritionDetail
 
+        member_name = _member_display_name(db, ctx.member_id)
         matched = _lookup_food(db, params.food_name)
         # 份量优先级：LLM 填的/老人线默认值 → 食物名里写明的份量（如「150克鸡胸肉」）→ 默认 100g
         grams = explicit_g if explicit_g else (
@@ -226,6 +237,7 @@ async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResul
             analysis_status=3 if counted else 1,  # 计入日汇总才置为已分析
             cost=params.cost,
             source_tag=source_tag,
+            member_id=ctx.member_id,  # 2.6：点名成员归属（空=账号本人）
         )
         db.add(record)
         db.flush()
@@ -262,15 +274,16 @@ async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResul
     finally:
         db.close()
 
+    who = f"{member_name}的" if member_name else ""
     label = MEAL_LABELS[meal_type]
     if not matched and ai_calories is not None:
         message = (
-            f"已记录{label}：{params.food_name}（约 {grams:g}g，约 {ai_calories:g} kcal，"
+            f"已记录{who}{label}：{params.food_name}（约 {grams:g}g，约 {ai_calories:g} kcal，"
             f"热量为 AI 估算值）。10 分钟内可撤销。"
         )
     elif not matched:
         message = (
-            f"已记录{label}：{params.food_name}（约 {grams:g}g）。"
+            f"已记录{who}{label}：{params.food_name}（约 {grams:g}g）。"
             f"这一份的热量我暂时没把握，先不计入今日热量；"
             f"可用 App 首页的「拍照记录」拍一下这盘菜自动补上，或在记录页手动填写。"
             f"10 分钟内可撤销。"
@@ -278,12 +291,12 @@ async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResul
     elif matched.get("multi_part"):
         # 复合描述按「每项各 100g」估算，份量口径与单条不同，需在文案里说明
         message = (
-            f"已记录{label}：{params.food_name}，约 {nutrition['calories']:g} kcal"
+            f"已记录{who}{label}：{params.food_name}，约 {nutrition['calories']:g} kcal"
             f"（营养按「{matched['matched_name']}」各项 100g 估算）。10 分钟内可撤销。"
         )
     else:
         message = (
-            f"已记录{label}：{params.food_name} 约 {grams:g}g，约 {nutrition['calories']:g} kcal"
+            f"已记录{who}{label}：{params.food_name} 约 {grams:g}g，约 {nutrition['calories']:g} kcal"
             f"（营养数据来自「{matched['matched_name']}」）。10 分钟内可撤销。"
         )
     if used_default:
@@ -304,6 +317,8 @@ async def record_food(params: RecordFoodArgs, ctx: ActionContext) -> ActionResul
         message=message,
         data={
             "record_id": record_id,
+            "member_id": ctx.member_id,  # 2.6：结果卡标明对象
+            "member_name": member_name,
             "food_name": params.food_name,
             "meal_type": meal_type,
             "meal_type_label": label,
@@ -422,6 +437,7 @@ async def _confirm_card_with_nutrition(
     meal_type: int,
     source_tag: Optional[str],
     user_id: Optional[int],
+    member_id: Optional[int] = None,
 ) -> ActionResult:
     """叙述性提及的确认卡：查营养库并换算份量，把营养数据随卡返回给 LLM。
 
@@ -430,14 +446,17 @@ async def _confirm_card_with_nutrition(
     （需求 2026-09-26）。不落库，仅做分析与辅助展示。
 
     同时把这条调用登记成确认凭证：用户点按钮时后端按这里的参数原样落库，
-    份量、餐次、估算热量都不会被重新理解。
+    份量、餐次、估算热量都不会被重新理解。2.6：凭证带 member_id（确认卡与
+    落库同一套归属，§59），卡片显示对象。
     """
     from shared.models.database import SessionLocal
 
     matched: Optional[dict[str, Any]] = None
+    member_name: Optional[str] = None
     db = SessionLocal()
     try:
         matched = _lookup_food(db, params.food_name)
+        member_name = _member_display_name(db, member_id)
     finally:
         db.close()
 
@@ -457,6 +476,8 @@ async def _confirm_card_with_nutrition(
         # 用户点「帮我记录」后落库时从此处带回估算热量，
         # 避免食物库未收录时记录页显示 0 千卡
         "estimated_calories": params.estimated_calories,
+        # 2.6：归属随凭证走（确认执行时回填 ctx.member_id，落库一致）
+        "member_id": member_id,
     }
     confirm_token = await register_record_confirm(
         user_id, action=SPEC.name, label=params.food_name, params=confirm_params
@@ -472,6 +493,7 @@ async def _confirm_card_with_nutrition(
             "estimate_grams": estimate_grams,
         },
         confirm_token=confirm_token,
+        member_name=member_name,
     )
 
 
